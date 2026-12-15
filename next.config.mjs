@@ -46,9 +46,57 @@ const onEmulator =
   process.env.NEXT_PUBLIC_FIREBASE_EMULATOR === "1"
   && process.env.NODE_ENV !== "production";
 
+/*
+  Headers every page carries. Deliberately short of a full Content Security
+  Policy: Firebase, the fonts and GSAP would each need allowing by hand, and a
+  wrong CSP is a blank site. These are the ones that cost nothing and break
+  nothing.
+
+  - HSTS: browsers stop trying plain http for a year. No includeSubDomains, so
+    a mail or panel subdomain that is http only is not locked out.
+  - nosniff: a file is what its type says it is.
+  - frame-ancestors / X-Frame-Options: nobody can put the sign-in form inside
+    their own page and trick clicks out of it. Nothing here is meant to be
+    embedded.
+  - Permissions-Policy: the site never uses the camera, microphone, location or
+    payments, so it says so, and an injected script cannot ask either.
+
+  Cache-Control is not set here on purpose: Next overwrites it for pages in
+  production, so it would only look like it did something.
+*/
+const SECURITY_HEADERS = [
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+];
+
 /** @type {import("next").NextConfig} */
 const nextConfig = {
   ...(onEmulator ? { distDir: ".next-emulator" } : {}),
+
+  async headers() {
+    return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+  },
+
+  /*
+    One address, not two. www served a full copy of the site, which search
+    engines read as duplicate content and which splits sign-ins: Firebase keeps
+    a session per origin, so somebody signed in on one is signed out on the
+    other.
+  */
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www.questsandfables.com" }],
+        destination: "https://questsandfables.com/:path*",
+        permanent: true,
+      },
+    ];
+  },
 };
 
 export default nextConfig;
