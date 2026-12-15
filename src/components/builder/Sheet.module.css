@@ -216,3 +216,69 @@
   color: var(--ink-3);
   line-height: 1.5;
 }
+
+/* ---- spells, features, backstory ----------------------------------------- */
+
+.spellLevel {
+  display: grid;
+  gap: 4px;
+}
+
+.spellList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13.5px;
+}
+
+.spellLink {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  text-underline-offset: 3px;
+}
+
+.spellLink:hover {
+  color: var(--accent);
+}
+
+.traits {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.trait {
+  display: grid;
+  gap: 2px;
+}
+
+.traitName {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.prose {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Concentration and ritual, after a spell's name. */
+.spellTag {
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  text-decoration: none;
+  cursor: help;
+}

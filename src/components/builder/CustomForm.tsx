@@ -6,9 +6,13 @@ import { ABILITIES, SKILLS, type AbilityKey, type Recovery } from "@/lib/rules";
 import {
   blankCustom,
   loadCustom,
+  safeLink,
   saveCustom,
   sheetFromCustom,
+  spellHref,
   type CustomCharacter,
+  type SpellEntry,
+  type TraitEntry,
 } from "@/lib/character";
 import { useHydrated } from "@/lib/useHydrated";
 import Sheet from "./Sheet";
@@ -33,6 +37,11 @@ const RECOVERIES: { value: Recovery; label: string }[] = [
   { value: "short-rest", label: "Short rest" },
   { value: "dawn", label: "Dawn" },
   { value: "never", label: "Never" },
+];
+
+const SPELL_LEVELS = [
+  { value: 0, label: "Cantrip" },
+  ...Array.from({ length: 9 }, (_, i) => ({ value: i + 1, label: `Level ${i + 1}` })),
 ];
 
 export default function CustomForm() {
@@ -324,12 +333,208 @@ export default function CustomForm() {
         </section>
 
         <section className={styles.group}>
+          <h2 className={styles.groupTitle}>
+            Spells
+            <span className={styles.groupCount}>{c.spells.length} known</span>
+          </h2>
+          <p className={styles.hint}>
+            Write the name and its level. Paste a link to wherever you read it
+            and the name on your sheet opens that page. Leave the link empty and
+            the name searches D&amp;D Beyond for you instead.
+          </p>
+
+          {c.spells.map((spell, i) => {
+            const update = (patch: Partial<SpellEntry>) => {
+              const next = [...c.spells];
+              next[i] = { ...spell, ...patch };
+              set("spells", next);
+            };
+            const href = spellHref(spell.name, spell.link);
+
+            return (
+              <div key={spell.key} className={styles.spellRow}>
+                <input
+                  className={styles.input}
+                  value={spell.name}
+                  placeholder="Spell name"
+                  aria-label="Spell name"
+                  onChange={(e) => update({ name: e.target.value })}
+                />
+                <select
+                  className={styles.slotSelect}
+                  value={spell.level}
+                  aria-label="Spell level"
+                  onChange={(e) => update({ level: Number(e.target.value) })}
+                >
+                  {SPELL_LEVELS.map((level) => (
+                    <option key={level.value} value={level.value}>{level.label}</option>
+                  ))}
+                </select>
+                <input
+                  className={styles.input}
+                  value={spell.link}
+                  placeholder="https:// (optional)"
+                  aria-label={`Link for ${spell.name || "this spell"}`}
+                  inputMode="url"
+                  onChange={(e) => update({ link: e.target.value })}
+                />
+                <span className={styles.spellActions}>
+                  {href ? (
+                    <a href={href} target="_blank" rel="noopener noreferrer" className={styles.open}>
+                      Open
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={styles.remove}
+                    onClick={() => set("spells", c.spells.filter((x) => x.key !== spell.key))}
+                    aria-label={`Remove ${spell.name || "spell"}`}
+                  >
+                    Remove
+                  </button>
+                </span>
+                {spell.link.trim() && !safeLink(spell.link) ? (
+                  <p className={styles.rowWarn}>
+                    That link does not start with http or https, so the name
+                    will search for the spell instead.
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            className={shell.secondary}
+            onClick={() =>
+              set("spells", [
+                ...c.spells,
+                { key: nextKey("s", c.spells), name: "", level: 0, link: "" },
+              ])
+            }
+          >
+            Add a spell
+          </button>
+        </section>
+
+        <section className={styles.group}>
+          <h2 className={styles.groupTitle}>
+            Features and traits
+            <span className={styles.groupCount}>{c.traits.length} written</span>
+          </h2>
+          <p className={styles.hint}>
+            Class features, species traits, feats, anything your character can
+            do. Put it in your own words: a short line you can read across a
+            table beats a copied paragraph.
+          </p>
+
+          {c.traits.map((trait, i) => {
+            const update = (patch: Partial<TraitEntry>) => {
+              const next = [...c.traits];
+              next[i] = { ...trait, ...patch };
+              set("traits", next);
+            };
+
+            return (
+              <div key={trait.key} className={styles.traitRow}>
+                <div className={styles.traitHead}>
+                  <input
+                    className={styles.input}
+                    value={trait.name}
+                    placeholder="Second Wind"
+                    aria-label="Feature or trait name"
+                    onChange={(e) => update({ name: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className={styles.remove}
+                    onClick={() => set("traits", c.traits.filter((x) => x.key !== trait.key))}
+                    aria-label={`Remove ${trait.name || "feature"}`}
+                  >
+                    Remove
+                  </button>
+                </div>
+                <textarea
+                  className={styles.textarea}
+                  rows={2}
+                  value={trait.text}
+                  placeholder="What it does, briefly."
+                  aria-label={`What ${trait.name || "this feature"} does`}
+                  onChange={(e) => update({ text: e.target.value })}
+                />
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            className={shell.secondary}
+            onClick={() =>
+              set("traits", [...c.traits, { key: nextKey("t", c.traits), name: "", text: "" }])
+            }
+          >
+            Add a feature or trait
+          </button>
+        </section>
+
+        <section className={styles.group}>
+          <h2 className={styles.groupTitle}>Their story</h2>
+          <p className={styles.hint}>
+            Three tiers, and each says who can read it. None of it leaves this
+            browser until you bring the character to a table.
+          </p>
+
+          <StoryField
+            label="Public backstory"
+            who="Everybody at your table"
+            rows={5}
+            value={c.story.public}
+            placeholder="What anybody who met them would know, or could find out."
+            onChange={(value) => set("story", { ...c.story, public: value })}
+          />
+
+          <StoryField
+            label="Private backstory"
+            who="You and your GM"
+            rows={5}
+            value={c.story.private}
+            placeholder="What they would rather the party did not know."
+            onChange={(value) => set("story", { ...c.story, private: value })}
+          />
+
+          {[0, 1].map((n) => (
+            <StoryField
+              key={n}
+              label={`Secret ${n + 1}`}
+              who="You and your GM"
+              rows={2}
+              value={c.story.secrets[n]}
+              placeholder={n === 0 ? "Something they have never told anybody." : "And one more."}
+              onChange={(value) => {
+                const secrets: [string, string] = [...c.story.secrets];
+                secrets[n] = value;
+                set("story", { ...c.story, secrets });
+              }}
+            />
+          ))}
+
+          <div className={styles.storyThird}>
+            <span className={styles.fieldLabel}>Secret 3</span>
+            <span className={styles.who}>Your GM only</span>
+            <p className={styles.hint}>
+              Your GM writes this one once you bring the character to their
+              table. It is about your character, and you never get to read it.
+            </p>
+          </div>
+        </section>
+
+        <section className={styles.group}>
           <h2 className={styles.groupTitle}>Notes</h2>
           <textarea
             className={styles.textarea}
             rows={4}
             value={c.notes}
-            placeholder="Features, traits, anything you want on the sheet."
+            placeholder="Equipment, languages, anything else you want on the sheet."
             onChange={(e) => set("notes", e.target.value)}
           />
         </section>
@@ -357,6 +562,44 @@ export default function CustomForm() {
         <Sheet sheet={sheet} />
       </aside>
     </div>
+  );
+}
+
+/**
+ * A key nobody else in the list has. Counts up from the highest one already
+ * there, so removing a row never hands its key to the next one added. No clock
+ * and no random source, for the same reason as the resources above.
+ */
+function nextKey(prefix: string, list: { key: string }[]) {
+  const highest = list.reduce((top, entry) => {
+    const n = Number(entry.key.slice(prefix.length));
+    return entry.key.startsWith(prefix) && Number.isFinite(n) ? Math.max(top, n) : top;
+  }, -1);
+  return `${prefix}${highest + 1}`;
+}
+
+function StoryField(props: {
+  label: string;
+  who: string;
+  rows: number;
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className={styles.field}>
+      <span className={styles.storyLabel}>
+        <span className={styles.fieldLabel}>{props.label}</span>
+        <span className={styles.who}>{props.who}</span>
+      </span>
+      <textarea
+        className={styles.textarea}
+        rows={props.rows}
+        value={props.value}
+        placeholder={props.placeholder}
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+    </label>
   );
 }
 

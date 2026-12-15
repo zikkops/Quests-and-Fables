@@ -240,3 +240,90 @@
       "remove remove";
   }
 }
+
+/* ---- spells and traits --------------------------------------------------- */
+
+.spellRow,
+.traitRow {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+
+.spellRow {
+  grid-template-columns: minmax(0, 1.2fr) 110px minmax(0, 1fr) auto;
+}
+
+.spellActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.open {
+  font-size: 12.5px;
+  color: var(--accent);
+  padding: 6px 8px;
+}
+
+.rowWarn {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  color: var(--warn);
+}
+
+.traitHead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.traitRow .textarea {
+  max-width: none;
+}
+
+@media (max-width: 560px) {
+  .spellRow {
+    grid-template-columns: minmax(0, 1fr) 104px;
+  }
+
+  .spellRow > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---- the story, and who reads it ------------------------------------------ */
+
+.storyLabel {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 62ch;
+}
+
+.who {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.storyThird {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 4px 12px;
+  max-width: 62ch;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r);
+}
+
+.storyThird .hint {
+  grid-column: 1 / -1;
+}

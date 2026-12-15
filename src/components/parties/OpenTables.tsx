@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { listParties, myRequests, type SeatRequest } from "@/lib/firebase/party";
+import { listOpenParties, myRequests, type SeatRequest } from "@/lib/firebase/party";
 import { useSession } from "@/lib/firebase/session";
 import { findArea } from "@/data/lebanon";
 import { describeSlot, PARTY_MAX, type Party } from "@/lib/party";
@@ -47,7 +47,7 @@ export default function OpenTables({ area }: Props) {
 
     let alive = true;
 
-    listParties()
+    listOpenParties()
       .then((all) => {
         if (alive) setParties(all);
       })

@@ -2,9 +2,13 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ABILITIES, ABILITY_KEYS, type AbilityKey, type Row, type Step } from "@/lib/rules";
+import { ABILITIES, ABILITY_KEYS, ARMOR, SHIELD, WEAPONS, type AbilityKey, type Row, type Step } from "@/lib/rules";
 import {
+  armorClass,
+  armorTraining,
   countFor,
+  proficientWith,
+  spellOptions,
   fmt,
   mod,
   optionsFor,
@@ -15,6 +19,7 @@ import {
   type CharacterDoc,
   type Choices,
   type Ctx,
+  type Equipment,
 } from "@/lib/engine";
 import { blankCharacter, loadCharacter, saveCharacter, sheetFromBuild } from "@/lib/character";
 import { useHydrated } from "@/lib/useHydrated";
@@ -36,7 +41,7 @@ import styles from "./Builder.module.css";
 /** Changing a choice invalidates the ones built on top of it. */
 const DEPENDENTS: Record<string, string[]> = {
   species: ["lineage", "extraSkill", "extraOriginFeat"],
-  class: ["subclass", "skills", "fightingStyle"],
+  class: ["subclass", "skills", "fightingStyle", "cantrips", "spells"],
   background: ["asi"],
 };
 
@@ -71,7 +76,7 @@ export default function Builder() {
       const choices = { ...d.choices, [id]: value } as Choices;
       for (const dependent of DEPENDENTS[id] ?? []) {
         if (dependent === "asi") choices.asi = { mode: "2-1" };
-        else if (dependent === "skills" || dependent === "extraSkill") {
+        else if (["skills", "extraSkill", "cantrips", "spells"].includes(dependent)) {
           (choices as unknown as Record<string, unknown>)[dependent] = [];
         } else {
           (choices as unknown as Record<string, unknown>)[dependent] = undefined;
@@ -233,6 +238,10 @@ function renderStep(
       return <AbilityScores step={step} ctx={ctx} update={update} />;
     case "text-group":
       return <TextGroup step={step} doc={doc} update={update} />;
+    case "spell-select":
+      return <SpellSelect step={step} ctx={ctx} doc={doc} setChoice={setChoice} />;
+    case "equipment":
+      return <EquipmentStep ctx={ctx} doc={doc} update={update} />;
   }
 }
 
@@ -516,6 +525,182 @@ function TextGroup({
           )}
         </label>
       ))}
+    </div>
+  );
+}
+
+/* ==========================================================================
+   Spells. Grouped by level, filtered as you type, counted against the class
+   table. Which spells appear is the spell's own list; how many is the class's.
+   ========================================================================== */
+
+function SpellSelect({
+  step, ctx, doc, setChoice,
+}: { step: Step; ctx: Ctx; doc: CharacterDoc; setChoice: (id: string, v: unknown) => void }) {
+  const [query, setQuery] = useState("");
+  const options = spellOptions(ctx, step.spellRange ?? "leveled");
+  const limit = countFor(step, ctx);
+  const legal = new Set(options.map((spell) => spell.key));
+  const chosen = (((doc.choices as unknown as Record<string, unknown>)[step.id] as string[]) ?? [])
+    .filter((key) => legal.has(key));
+
+  if (options.length === 0) {
+    return <p className={styles.empty}>Nothing to choose here yet. Pick a class first.</p>;
+  }
+
+  const needle = query.trim().toLowerCase();
+  const shown = needle
+    ? options.filter((spell) => spell.name.toLowerCase().includes(needle) || spell.school.toLowerCase().includes(needle))
+    : options;
+  const levels = [...new Set(shown.map((spell) => spell.level))];
+
+  return (
+    <>
+      <p className={styles.limit}>
+        Choose {limit}. {chosen.length} chosen.
+        {ctx.spellcasting.maxLevel > 0 && step.spellRange === "leveled"
+          ? ` Up to level ${ctx.spellcasting.maxLevel}, the highest slot you have.`
+          : ""}
+      </p>
+      <input
+        className={styles.input}
+        type="search"
+        value={query}
+        placeholder="Find a spell or a school"
+        aria-label="Find a spell"
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {levels.map((level) => (
+        <div key={level} className={styles.spellGroup}>
+          <p className={styles.spellGroupTitle}>{level === 0 ? "Cantrips" : `Level ${level}`}</p>
+          <div className={styles.options}>
+            {shown.filter((spell) => spell.level === level).map((spell) => {
+              const on = chosen.includes(spell.key);
+              const full = chosen.length >= limit && !on;
+              const tags = [spell.concentration ? "Concentration" : "", spell.ritual ? "Ritual" : ""]
+                .filter(Boolean)
+                .join(", ");
+              return (
+                <button
+                  key={spell.key}
+                  type="button"
+                  disabled={full}
+                  className={on ? styles.optionOn : full ? styles.optionOff : styles.option}
+                  onClick={() =>
+                    setChoice(step.id, on ? chosen.filter((k) => k !== spell.key) : [...chosen, spell.key])
+                  }
+                  aria-pressed={on}
+                >
+                  <span className={styles.optionName}>{spell.name}</span>
+                  <span className={styles.optionMeta}>
+                    {spell.school}. {spell.time}, {spell.range}.{tags ? ` ${tags}.` : ""}
+                  </span>
+                  {spell.blurb ? <span className={styles.optionBlurb}>{spell.blurb}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+/* ==========================================================================
+   Equipment. Armour is offered only in the categories the class is trained
+   in, because untrained armour is a trap rather than a choice. Weapons are all
+   offered, marked, and the sheet shows the honest number either way.
+   ========================================================================== */
+
+function EquipmentStep({
+  ctx, doc, update,
+}: { ctx: Ctx; doc: CharacterDoc; update: (p: Partial<Choices>) => void }) {
+  const gear: Equipment = doc.choices.equipment ?? { weapons: [] };
+  const set = (patch: Partial<Equipment>) => update({ equipment: { ...gear, ...patch } });
+  const trained = armorTraining(ctx);
+  const wearable = ARMOR.filter((row) => trained.includes(row.category));
+  const ac = armorClass(ctx);
+  const weapons = gear.weapons ?? [];
+
+  return (
+    <div className={styles.stack}>
+      <p className={styles.limit}>
+        Armor Class {ac.value}, from {ac.from.toLowerCase()}.
+      </p>
+
+      <div className={styles.pickers}>
+        <label className={styles.picker}>
+          Armour
+          <select
+            value={gear.armor ?? ""}
+            onChange={(e) => set({ armor: e.target.value || undefined })}
+          >
+            <option value="">None</option>
+            {wearable.map((row) => (
+              <option key={row.key} value={row.key}>
+                {row.name} ({row.category}, AC {row.base}
+                {row.dexCap === null ? " + Dex" : row.dexCap > 0 ? ` + Dex, max ${row.dexCap}` : ""})
+              </option>
+            ))}
+          </select>
+        </label>
+        {trained.includes("shield") ? (
+          <label className={styles.picker}>
+            <input
+              type="checkbox"
+              checked={Boolean(gear.shield)}
+              onChange={(e) => set({ shield: e.target.checked })}
+            />
+            {SHIELD.name} (+{SHIELD.bonus} AC)
+          </label>
+        ) : null}
+      </div>
+      {wearable.length === 0 ? (
+        <p className={styles.empty}>This class has no armour training. Unarmoured it is.</p>
+      ) : null}
+
+      {(["simple", "martial"] as const).map((category) => (
+        <div key={category} className={styles.spellGroup}>
+          <p className={styles.spellGroupTitle}>
+            {category === "simple" ? "Simple weapons" : "Martial weapons"}
+          </p>
+          <div className={styles.options}>
+            {WEAPONS.filter((weapon) => weapon.category === category).map((weapon) => {
+              const on = weapons.includes(weapon.key);
+              const proficient = proficientWith(ctx, weapon);
+              return (
+                <button
+                  key={weapon.key}
+                  type="button"
+                  className={on ? styles.optionOn : styles.option}
+                  onClick={() =>
+                    set({ weapons: on ? weapons.filter((k) => k !== weapon.key) : [...weapons, weapon.key] })
+                  }
+                  aria-pressed={on}
+                >
+                  <span className={styles.optionName}>{weapon.name}</span>
+                  <span className={styles.optionMeta}>
+                    {weapon.damage} {weapon.damageType}
+                    {weapon.properties ? `. ${weapon.properties}` : ""}
+                    {proficient ? "" : ". Not proficient"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      <label className={styles.field}>
+        <span className={styles.fieldLabel}>In the pack</span>
+        <textarea
+          className={styles.textarea}
+          rows={4}
+          value={gear.pack ?? ""}
+          placeholder="Rope, rations, a bedroll, a letter you have not opened."
+          onChange={(e) => set({ pack: e.target.value.slice(0, 2000) })}
+        />
+      </label>
     </div>
   );
 }

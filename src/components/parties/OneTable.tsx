@@ -5,7 +5,7 @@ import Link from "next/link";
 import {
   askForSeat,
   getChat,
-  listParties,
+  getParty,
   myRequests,
   withdrawRequest,
   type SeatRequest,
@@ -69,10 +69,10 @@ export default function OneTable({ partyId }: { partyId: string }) {
 
     let alive = true;
 
-    listParties()
-      .then((all) => {
+    getParty(partyId)
+      .then((found) => {
         if (!alive) return;
-        setParty(all.find((entry) => entry.id === partyId) ?? "missing");
+        setParty(found ?? "missing");
       })
       .catch((problem: Error) => {
         if (!alive) return;

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { listParties, listProfiles } from "@/lib/firebase/party";
+import { listParties, listProfiles, updateParty } from "@/lib/firebase/party";
 import { allBlocks, type Block } from "@/lib/firebase/block";
 import { useSession } from "@/lib/firebase/session";
 import type { Profile } from "@/lib/firebase/schema";
@@ -53,6 +53,17 @@ export default function AdminConsole() {
         if (!alive) return;
         setProfiles(people);
         setParties(groups);
+        /*
+          Older admin-made parties carry no `open` field, and the pool is a
+          query on open == true, so they would drop out of it. Writing the
+          field here heals them the first time an admin opens the console.
+          Founded tables always have one, so nothing private is touched.
+        */
+        for (const party of groups) {
+          if (party.open === undefined && !party.founderId) {
+            updateParty(party.id, { open: true }).catch(() => {});
+          }
+        }
         setBlocks(kept);
       })
       .catch((problem: Error) => {

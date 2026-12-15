@@ -1,15 +1,23 @@
 import {
   ABILITY_KEYS,
+  ARMOR,
   CONTENT,
   FULL_CASTER_SLOTS,
   HALF_CASTER_SLOTS,
   PACT_MAGIC,
+  SHIELD,
   SKILLS,
+  SPELLS,
   STEPS,
+  WEAPONS,
   type AbilityKey,
+  type ClassResource,
   type Recovery,
   type Row,
+  type SpellRow,
   type Step,
+  type UnarmoredDefense,
+  type WeaponTraining,
 } from "./rules";
 
 /* ==========================================================================
@@ -52,7 +60,20 @@ export type Choices = {
   extraOriginFeat?: string;
   generalFeat?: string;
   epicBoon?: string;
+  /** Spell keys. Optional because drafts saved before spells existed have none. */
+  cantrips?: string[];
+  spells?: string[];
+  equipment?: Equipment;
   details: Record<string, string>;
+};
+
+/** What a character carries. Keys into the equipment data, plus a free pack list. */
+export type Equipment = {
+  armor?: string;
+  shield?: boolean;
+  weapons: string[];
+  /** Everything else, typed. Rope, rations, a letter from home. */
+  pack?: string;
 };
 
 export type CharacterDoc = {
@@ -74,6 +95,8 @@ export type Ctx = {
   base: Record<AbilityKey, number>;
   bonus: Record<AbilityKey, number>;
   scores: Record<AbilityKey, number>;
+  /** How many cantrips and prepared spells this class has at this level. */
+  spellcasting: { cantrips: number; prepared: number; maxLevel: number };
 };
 
 const find = (source: keyof typeof CONTENT, key?: string) =>
@@ -107,7 +130,23 @@ export function resolve(doc: CharacterDoc): Ctx {
     scores[k] = base[k] + bonus[k];
   }
 
-  return { level: doc.level, choices: doc.choices, species, lineage, class: klass, subclass, background, base, bonus, scores };
+  const partial = { level: doc.level, choices: doc.choices, species, lineage, class: klass, subclass, background, base, bonus, scores };
+  return { ...partial, spellcasting: spellcastingFor(partial) };
+}
+
+/** Read the class row's 20-level tables. A class without one casts nothing from it. */
+function spellcastingFor(ctx: Omit<Ctx, "spellcasting">): Ctx["spellcasting"] {
+  const level = Math.min(Math.max(ctx.level, 1), 20);
+  const at = (field: string) => {
+    const table = ctx.class?.[field];
+    return Array.isArray(table) ? Number(table[level - 1] ?? 0) : 0;
+  };
+  const slots = spellSlots(ctx as Ctx);
+  return {
+    cantrips: at("cantripsKnown"),
+    prepared: at("preparedSpells"),
+    maxLevel: slots.reduce((highest, row) => Math.max(highest, row.spellLevel), 0),
+  };
 }
 
 /* ==========================================================================
@@ -326,7 +365,7 @@ export function spellSlots(ctx: Ctx): SlotRow[] {
  */
 export function stats(ctx: Ctx): Stat[] {
   const rows: { key: string; label: string; value: string | null }[] = [
-    { key: "ac", label: "AC", value: String(10 + mod(ctx.scores.dex)) },
+    { key: "ac", label: "AC", value: String(armorClass(ctx).value) },
     {
       key: "hp",
       label: "Hit points",
@@ -375,5 +414,149 @@ export function hitPoints(ctx: Ctx): number {
   const die = num(ctx.class, "hitDie") ?? 8;
   const conMod = mod(ctx.scores.con);
   const perLevel = Math.floor(die / 2) + 1;
-  return die + conMod + (ctx.level - 1) * (perLevel + conMod);
+  /* A subclass that hardens you, like draconic resilience, adds per level. */
+  const bonus = (num(ctx.subclass, "bonusHpPerLevel") ?? 0) * ctx.level;
+  return die + conMod + (ctx.level - 1) * (perLevel + conMod) + bonus;
+}
+
+/* ==========================================================================
+   Spells
+
+   Which spells a class may choose is the spell's own `lists` field, and how
+   many is the class row's table. Neither is a branch on a class name.
+   ========================================================================== */
+
+export function spellOptions(ctx: Ctx, range: "cantrips" | "leveled"): SpellRow[] {
+  const classKey = str(ctx.class, "key");
+  if (!classKey) return [];
+  return SPELLS.filter(
+    (spell) =>
+      spell.lists.includes(classKey)
+      && (range === "cantrips"
+        ? spell.level === 0
+        : spell.level >= 1 && spell.level <= ctx.spellcasting.maxLevel),
+  ).sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+}
+
+/** The chosen spells that are still legal, so a change of class or level drops the rest quietly. */
+export function chosenSpells(ctx: Ctx): SpellRow[] {
+  const legal = new Map(
+    [...spellOptions(ctx, "cantrips"), ...spellOptions(ctx, "leveled")].map((s) => [s.key, s]),
+  );
+  return [...(ctx.choices.cantrips ?? []), ...(ctx.choices.spells ?? [])]
+    .map((key) => legal.get(key))
+    .filter((spell): spell is SpellRow => Boolean(spell));
+}
+
+/* ==========================================================================
+   Equipment
+   ========================================================================== */
+
+const training = (ctx: Ctx): WeaponTraining =>
+  (ctx.class?.weaponTraining as WeaponTraining | undefined) ?? { simple: true, martial: "none" };
+
+export const armorTraining = (ctx: Ctx): string[] => list(ctx.class, "armorTraining");
+
+export function proficientWith(ctx: Ctx, weapon: (typeof WEAPONS)[number]): boolean {
+  const t = training(ctx);
+  if (weapon.category === "simple") return t.simple;
+  if (t.martial === "all") return true;
+  if (t.martial === "none") return false;
+  return weapon.tags.some((tag) => t.martial.includes(tag));
+}
+
+/**
+ * Armor Class, and where it came from.
+ *
+ * Every formula that could apply is worked out and the best one wins, which is
+ * how the rules read: a barbarian in no armour uses unarmoured defence because
+ * it is higher, not because they are a barbarian. Unarmoured defence is a field
+ * on the class or subclass row, so a monk and a draconic sorcerer get theirs
+ * without this function knowing either word.
+ */
+export function armorClass(ctx: Ctx): { value: number; from: string } {
+  const gear = ctx.choices.equipment;
+  const dex = mod(ctx.scores.dex);
+  const armor = gear?.armor ? ARMOR.find((row) => row.key === gear.armor) : undefined;
+  const shield = gear?.shield ? SHIELD.bonus : 0;
+
+  if (armor) {
+    const fromDex = armor.dexCap === null ? dex : Math.min(dex, armor.dexCap);
+    return {
+      value: armor.base + fromDex + shield,
+      from: shield ? `${armor.name} and a shield` : armor.name,
+    };
+  }
+
+  const options: { value: number; from: string }[] = [{ value: 10 + dex, from: "No armour" }];
+
+  for (const row of [ctx.class, ctx.subclass]) {
+    const ud = row?.unarmoredDefense as UnarmoredDefense | undefined;
+    if (!ud || (ud.minLevel && ctx.level < ud.minLevel)) continue;
+    if (gear?.shield && !ud.shield) continue;
+    options.push({
+      value: 10 + ud.abilities.reduce((total, key) => total + mod(ctx.scores[key]), 0),
+      from: "Unarmored defense",
+    });
+  }
+
+  const best = options.reduce((a, b) => (b.value > a.value ? b : a));
+  return { value: best.value + shield, from: shield ? `${best.from} and a shield` : best.from };
+}
+
+export type AttackLine = {
+  key: string;
+  name: string;
+  /** The number added to the d20, already signed when shown. */
+  toHit: number;
+  /** "1d8 + 3 Slashing". Dice are shown, never rolled. */
+  damage: string;
+  properties: string;
+  mastery: string;
+  proficient: boolean;
+};
+
+/**
+ * Each weapon carried, as an attack. Ranged weapons use Dexterity, finesse ones
+ * whichever is better, the rest Strength. Proficiency comes from the class
+ * row's training, so a wizard with a greatsword is shown honestly: no bonus.
+ */
+export function attacks(ctx: Ctx): AttackLine[] {
+  const str = mod(ctx.scores.str);
+  const dex = mod(ctx.scores.dex);
+
+  return (ctx.choices.equipment?.weapons ?? [])
+    .map((key) => WEAPONS.find((row) => row.key === key))
+    .filter((weapon): weapon is (typeof WEAPONS)[number] => Boolean(weapon))
+    .map((weapon) => {
+      const ability = weapon.kind === "ranged"
+        ? dex
+        : weapon.tags.includes("finesse") ? Math.max(str, dex) : str;
+      const proficient = proficientWith(ctx, weapon);
+      const plus = ability === 0 ? "" : ` ${ability > 0 ? "+" : "-"} ${Math.abs(ability)}`;
+      return {
+        key: weapon.key,
+        name: weapon.name,
+        toHit: ability + (proficient ? pb(ctx.level) : 0),
+        damage: `${weapon.damage}${plus} ${weapon.damageType}`,
+        properties: weapon.properties,
+        mastery: weapon.mastery,
+        proficient,
+      };
+    });
+}
+
+/* ==========================================================================
+   Class resources: rage, focus points, channel divinity and the rest
+
+   Rows on the class, each with its own recovery. Rests read the recovery; they
+   never ask whose rage it is.
+   ========================================================================== */
+
+export function classResources(ctx: Ctx): (ClassResource & { max: number })[] {
+  const rows = Array.isArray(ctx.class?.resources) ? (ctx.class.resources as ClassResource[]) : [];
+  const level = Math.min(Math.max(ctx.level, 1), 20);
+  return rows
+    .map((row) => ({ ...row, max: row.byLevel[level - 1] ?? 0 }))
+    .filter((row) => row.max > 0);
 }

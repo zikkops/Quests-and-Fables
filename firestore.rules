@@ -103,8 +103,11 @@ service cloud.firestore {
        that lets you release or steal one from the client.
        -------------------------------------------------------------------- */
     match /usernames/{name} {
-      // Readable so the sign-up form can say "taken" before you submit.
-      allow read: if true;
+      // One name at a time, so the sign-up form can say "taken" before you
+      // submit. Never the whole list: listing it handed anybody every username
+      // with the uid behind it, which is the key to every roster in parties/.
+      allow get: if true;
+      allow list: if false;
 
       allow create: if isOwner(request.resource.data.uid)
                     && request.resource.data.keys().hasOnly(['uid'])
@@ -322,7 +325,23 @@ service cloud.firestore {
         the four said so. The group chat link moved to secrets/ below on the
         same argument: rules cannot hide one field of a readable document.
       */
-      allow read: if true;
+      /*
+        Fetching one party by its id stays open to anybody, for the reasons
+        above and one more: the link to a private table is its invitation, and
+        the friend holding it may not have an account yet. Party ids are random
+        and never listed, so holding one is holding the link.
+
+        Listing is narrower, and this is the fix for a real leak. `allow read:
+        if true` let anybody list every party, private tables included, and
+        with usernames listable too that gave away who sits where. A query now
+        has to be one of: the open tables, the tables you play at, the tables
+        you run, or the admin console.
+      */
+      allow get: if true;
+      allow list: if isAdmin()
+                  || resource.data.open == true
+                  || (signedIn() && request.auth.uid in resource.data.playerIds)
+                  || (signedIn() && resource.data.gmId == request.auth.uid);
 
       function namedSanely() {
         return request.resource.data.name is string
@@ -532,6 +551,50 @@ service cloud.firestore {
           back.
         */
         allow delete: if memberRole() == 'gm';
+
+        /* ---- the private half: the player and the game master ----------
+           The sheet above is the whole table's, and a rule cannot hide one
+           field of a document it lets you read. So the private backstory and
+           the player's two secrets are one document down, and this rule is
+           the only thing keeping them from the other players.
+
+           Written by the owner alone. The game master reads it and may delete
+           it, which is only ever used to take a removed player's story off
+           the table with them, as with the sheet.
+           ---------------------------------------------------------------- */
+        match /private/{document} {
+          allow read: if (signedIn() && request.auth.uid == uid)
+                      || memberRole() == 'gm';
+
+          allow create, update: if request.auth.uid == uid
+                                && inGoodStanding(uid)
+                                && memberRole() in ['player', 'gm']
+                                && request.resource.data.keys()
+                                     .hasOnly(['ownerId', 'private', 'secrets', 'updatedAt'])
+                                && request.resource.data.ownerId == uid
+                                && request.resource.data.private is string
+                                && request.resource.data.private.size() <= 20000
+                                && request.resource.data.secrets is list
+                                && request.resource.data.secrets.size() <= 2;
+
+          allow delete: if (signedIn() && request.auth.uid == uid)
+                        || memberRole() == 'gm';
+        }
+
+        /* ---- the third secret: the game master alone -------------------
+           About the player's character, written by the game master, and never
+           readable by the player it is about. Not even by the owner of the
+           sheet it sits under, which is the one place in this file where
+           owning the parent gives you nothing.
+           ---------------------------------------------------------------- */
+        match /gm/{document} {
+          allow read, delete: if memberRole() == 'gm';
+
+          allow create, update: if memberRole() == 'gm'
+                                && request.resource.data.keys().hasOnly(['text', 'updatedAt'])
+                                && request.resource.data.text is string
+                                && request.resource.data.text.size() <= 5000;
+        }
       }
 
       /* ---- the group chat, and anything else that is a key ---------------
@@ -602,6 +665,140 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      /* ---- the live tracker: an append-only log ---------------------------
+         README rule 11. Every press of a button at the table is one document
+         here, and the state of every sheet is a fold over them. Nothing is
+         ever updated and nothing is ever deleted, so nobody can quietly put
+         the ogre's damage back or take their own death off the record. A
+         mistake is undone by another event that says so.
+
+         Who may press what is the same split the table has in person. A
+         player works their own sheet, whose id is their uid. The game master
+         works every sheet, and is the only one who calls a rest for the whole
+         table or brings somebody back from the dead.
+
+         `at` must be the server's own time, so two phones with clocks a
+         minute apart still agree on what happened first.
+         -------------------------------------------------------------------- */
+      match /events/{eventId} {
+        function act() {
+          return request.resource.data.action;
+        }
+
+        function undone() {
+          return get(/databases/$(database)/documents/parties/$(partyId)/events/$(request.resource.data.undoes)).data;
+        }
+
+        function sane() {
+          return act().keys().hasOnly(['type', 'id', 'by', 'level', 'spend', 'key', 'condition', 'long'])
+                 && (!('by' in act()) || (act().by is int && act().by >= -9999 && act().by <= 9999))
+                 && (!('level' in act()) || (act().level is int && act().level >= 0 && act().level <= 9))
+                 && (!('spend' in act()) || act().spend is bool)
+                 && (!('long' in act()) || act().long is bool)
+                 && (!('key' in act()) || (act().key is string && act().key.size() <= 40))
+                 && (!('condition' in act()) || (act().condition is string && act().condition.size() <= 40));
+        }
+
+        allow read: if memberRole() in ['player', 'gm'];
+
+        allow create: if memberRole() in ['player', 'gm']
+                      && inGoodStanding(request.auth.uid)
+                      && request.resource.data.keys().hasOnly(['by', 'at', 'action', 'undoes'])
+                      && request.resource.data.by == request.auth.uid
+                      && request.resource.data.at == request.time
+                      && act() is map
+                      && sane()
+                      && (
+                           // Taking something back. Your own, or anybody's
+                           // for the game master, and never an undo itself.
+                           (act().type == 'undo'
+                            && request.resource.data.undoes is string
+                            && undone().action.type != 'undo'
+                            && (memberRole() == 'gm' || undone().by == request.auth.uid))
+                           ||
+                           (act().type in ['hp', 'temp', 'slot', 'resource', 'condition', 'exhaustion', 'revive', 'rest']
+                            && !('undoes' in request.resource.data)
+                            && (memberRole() == 'gm'
+                                || (act().type in ['hp', 'temp', 'slot', 'resource', 'condition', 'exhaustion']
+                                    && act().get('id', '') == request.auth.uid)))
+                         );
+
+        allow update, delete: if false;
+      }
+
+      /* The fold up to a moment, so a year of Thursdays is not re-read every
+         time the page opens. A cache, not the truth: the log under it is never
+         deleted and can always rebuild it. The game master writes it, because
+         they could already press every button it summarises. */
+      match /tracker/{document} {
+        allow read: if memberRole() in ['player', 'gm'];
+
+        allow create, update: if memberRole() == 'gm'
+                              && document == 'checkpoint'
+                              && request.resource.data.keys().hasOnly(['party', 'upTo', 'by', 'at'])
+                              && request.resource.data.by == request.auth.uid
+                              && request.resource.data.at == request.time
+                              && request.resource.data.party is map
+                              && request.resource.data.upTo is timestamp
+                              && request.resource.data.upTo <= request.time;
+
+        allow delete: if false;
+      }
+
+      /* ---- initiative: everybody reads it, the game master runs it ------- */
+      match /encounter/{document} {
+        allow read: if memberRole() in ['player', 'gm'];
+
+        allow create, update: if memberRole() == 'gm'
+                              && request.resource.data.keys()
+                                   .hasOnly(['active', 'round', 'turn', 'order', 'updatedAt'])
+                              && request.resource.data.active is bool
+                              && request.resource.data.round is int
+                              && request.resource.data.round >= 1
+                              && request.resource.data.round <= 1000
+                              && request.resource.data.turn is int
+                              && request.resource.data.turn >= 0
+                              && request.resource.data.order is list
+                              && request.resource.data.order.size() <= 40;
+
+        allow delete: if memberRole() == 'gm';
+      }
+
+      /* ---- the monsters' side of a fight: the game master's alone ----------
+         Their hit points, armour and notes. One document over from the
+         initiative order because a rule cannot hide one field of a document
+         the table can read, and a table that can see the ogre is on 9 plays
+         the number instead of the fight. */
+      match /gmTable/{document} {
+        allow read, delete: if memberRole() == 'gm';
+
+        allow create, update: if memberRole() == 'gm'
+                              && request.resource.data.keys().hasOnly(['foes', 'updatedAt'])
+                              && request.resource.data.foes is list
+                              && request.resource.data.foes.size() <= 40;
+      }
+
+      /* ---- when and where the next night is --------------------------------
+         Members only, never the party document, which anybody can read. Where
+         a table meets is for the people sitting at it (rule 8). */
+      match /schedule/{document} {
+        allow read: if memberRole() in ['player', 'gm'];
+
+        allow create, update: if memberRole() == 'gm'
+                              && request.resource.data.keys()
+                                   .hasOnly(['at', 'minutes', 'where', 'note', 'updatedAt'])
+                              && request.resource.data.at is int
+                              && request.resource.data.minutes is int
+                              && request.resource.data.minutes > 0
+                              && request.resource.data.minutes <= 1440
+                              && request.resource.data.where is string
+                              && request.resource.data.where.size() <= 160
+                              && request.resource.data.note is string
+                              && request.resource.data.note.size() <= 500;
+
+        allow delete: if memberRole() == 'gm';
+      }
+
       // Note there is no admin clause from here down. Rule 9 has no exception:
       // the record belongs to the table, and whoever runs the service is not
       // at it. An admin can see that a party exists and who is in it. What was
@@ -649,6 +846,11 @@ service cloud.firestore {
                               && request.resource.data.title is string
                               && request.resource.data.title.size() <= 80
                               && request.resource.data.open is bool
+                              // The game master's recap of the night. Theirs,
+                              // signed as theirs, and beside the party's record
+                              // rather than in it, so rule 9 is untouched.
+                              && request.resource.data.get('recap', '') is string
+                              && request.resource.data.get('recap', '').size() <= 6000
                               && attendanceSane();
 
         allow delete: if false;
@@ -700,8 +902,20 @@ service cloud.firestore {
        database-wide wildcard this file opens by refusing to have.
        -------------------------------------------------------------------- */
     match /seatRequests/{requestId} {
+      /*
+        The founder of a private table reads the requests for that table, and
+        only that table. Without this a friend could ask and the founder could
+        never see it, so founded tables could not grow at all.
+      */
+      function foundedByMe(partyId) {
+        return signedIn()
+               && get(/databases/$(database)/documents/parties/$(partyId))
+                    .data.get('founderId', '') == request.auth.uid;
+      }
+
       allow read: if isAdmin()
-                  || (signedIn() && resource.data.playerId == request.auth.uid);
+                  || (signedIn() && resource.data.playerId == request.auth.uid)
+                  || foundedByMe(resource.data.partyId);
 
       allow create: if signedIn()
                     && inGoodStanding(request.auth.uid)
@@ -719,9 +933,25 @@ service cloud.firestore {
                     && request.resource.data.note is string
                     && request.resource.data.note.size() <= 500;
 
-      // Answering a request is the service's job, not the asker's. A player
-      // who changes their mind withdraws it instead.
+      // Answering a request is the service's job for open tables, and the
+      // founder's for their own (below). Never the asker's: a player who
+      // changes their mind withdraws it instead.
       allow update: if isAdmin();
+
+      /*
+        A founder answering a friend: yes or no, once, and nothing else on the
+        request moves. "Joined" only once the asker is really on the roster,
+        so the request can never say somebody is in who is not.
+      */
+      allow update: if foundedByMe(resource.data.partyId)
+                    && resource.data.status == 'waiting'
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['status', 'updatedAt'])
+                    && (request.resource.data.status == 'declined'
+                        || (request.resource.data.status == 'joined'
+                            && resource.data.playerId in get(
+                                 /databases/$(database)/documents/parties/$(resource.data.partyId)
+                               ).data.playerIds));
 
       allow delete: if isAdmin()
                     || (signedIn() && resource.data.playerId == request.auth.uid);

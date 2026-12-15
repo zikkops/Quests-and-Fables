@@ -21,7 +21,7 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, Timestamp, collection, getDocs, query, where } from "firebase/firestore";
 
 const PROJECT = "quests-and-fables-rules-test";
 const WEEK = ["0000", "0000", "0000", "0000", "0000", "0000", "0000"];
@@ -403,6 +403,50 @@ await check("you can only bring your own sheet to a table", async () => {
   await assertFails(setDoc(doc(player("bob"), "parties/p1/sheets", "carol"), { ownerId: "carol", name: "Nope" }));
 });
 
+/* The three tiers of a character's story. The sheet is the whole table's;
+   these two documents are the only thing keeping the rest from it. */
+const STORY = "parties/p1/sheets/bob/private";
+const GM_SECRET = "parties/p1/sheets/bob/gm";
+const story = (over = {}) => ({
+  ownerId: "bob", private: "Deserted at Kadesh.", secrets: ["One", "Two"], updatedAt: Date.now(), ...over,
+});
+
+await check("a player writes their own private story, and nobody else's", async () => {
+  await assertSucceeds(setDoc(doc(player("bob"), STORY, "story"), story()));
+  await assertFails(setDoc(doc(player("carol"), STORY, "story"), story({ ownerId: "carol" })));
+  await assertFails(setDoc(doc(player("gm1"), STORY, "story"), story()));
+});
+
+await check("the private story is the player's and the game master's, and no other player's", async () => {
+  await assertSucceeds(getDoc(doc(player("bob"), STORY, "story")));
+  await assertSucceeds(getDoc(doc(player("gm1"), STORY, "story")));
+  await assertFails(getDoc(doc(player("carol"), STORY, "story")));
+  await assertFails(getDoc(doc(player("nobody"), STORY, "story")));
+  await assertFails(getDoc(doc(stranger(), STORY, "story")));
+  await assertFails(getDoc(doc(admin("root"), STORY, "story")));
+});
+
+await check("a private story holds two secrets, not a third", async () => {
+  await assertFails(setDoc(doc(player("bob"), STORY, "story"), story({ secrets: ["One", "Two", "Three"] })));
+  await assertFails(setDoc(doc(player("bob"), STORY, "story"), story({ gmSecret: "Peeked" })));
+});
+
+await check("the third secret is the game master's to write and only theirs to read", async () => {
+  await assertSucceeds(setDoc(doc(player("gm1"), GM_SECRET, "secret"), { text: "Heir to Byblos.", updatedAt: Date.now() }));
+  await assertSucceeds(getDoc(doc(player("gm1"), GM_SECRET, "secret")));
+  /* The owner of the sheet it sits under gets nothing, which is the point. */
+  await assertFails(getDoc(doc(player("bob"), GM_SECRET, "secret")));
+  await assertFails(setDoc(doc(player("bob"), GM_SECRET, "secret"), { text: "Mine now", updatedAt: Date.now() }));
+  await assertFails(deleteDoc(doc(player("bob"), GM_SECRET, "secret")));
+  await assertFails(getDoc(doc(player("carol"), GM_SECRET, "secret")));
+  await assertFails(getDoc(doc(admin("root"), GM_SECRET, "secret")));
+});
+
+await check("a game master of another table cannot read this table's stories", async () => {
+  await assertFails(getDoc(doc(player("gm2"), STORY, "story")));
+  await assertFails(getDoc(doc(player("gm2"), GM_SECRET, "secret")));
+});
+
 /* ========================================================================
    Seat requests, and the final deny
    ======================================================================== */
@@ -543,6 +587,10 @@ async function seedSecondParty() {
     }
     await setDoc(doc(database, "parties/p2/members", "gm2"), { role: "gm" });
     await setDoc(doc(database, "parties/p2/sheets", "carol"), { ownerId: "carol", character: {} });
+    await setDoc(doc(database, "parties/p2/sheets/carol/private", "story"), {
+      ownerId: "carol", private: "", secrets: [], updatedAt: Date.now(),
+    });
+    await setDoc(doc(database, "parties/p2/sheets/carol/gm", "secret"), { text: "", updatedAt: Date.now() });
   });
 }
 await seedSecondParty();
@@ -597,6 +645,8 @@ await check("a game master cannot hand the party to somebody else while removing
 await check("the game master removes a player, and their sheet goes with them", async () => {
   /* Membership first: it is what ends access to the notebook and the chat. */
   await assertSucceeds(deleteDoc(doc(player("gm2"), "parties/p2/members", "carol")));
+  await assertSucceeds(deleteDoc(doc(player("gm2"), "parties/p2/sheets/carol/private", "story")));
+  await assertSucceeds(deleteDoc(doc(player("gm2"), "parties/p2/sheets/carol/gm", "secret")));
   await assertSucceeds(deleteDoc(doc(player("gm2"), "parties/p2/sheets", "carol")));
   await assertSucceeds(setDoc(doc(player("gm2"), "parties/p2/removals", "carol"), {
     by: "gm2", at: Date.now(),
@@ -1115,7 +1165,311 @@ await check("a founder cannot drop somebody on the way in", async () => {
   );
 });
 
+/* ========================================================================
+   The live tracker, initiative, the game master's foes, the schedule and
+   the recap. All on p1: bob, carol, dan and erin play, gm1 runs it.
+   ======================================================================== */
+
+const event = (by, action, over = {}) => ({ by, at: serverTimestamp(), action, ...over });
+
+await check("a player logs damage on their own sheet", async () => {
+  await assertSucceeds(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-bob-1"), event("bob", { type: "hp", id: "bob", by: -6 })),
+  );
+});
+
+await check("a player cannot touch somebody else's sheet", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-bob-x"), event("bob", { type: "hp", id: "carol", by: -6 })),
+  );
+});
+
+await check("a player cannot call a rest for the whole table", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-bob-rest"), event("bob", { type: "rest", long: true })),
+  );
+});
+
+await check("a player cannot revive themselves", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-bob-rev"), event("bob", { type: "revive", id: "bob" })),
+  );
+});
+
+await check("the game master works any sheet and calls rests", async () => {
+  await assertSucceeds(
+    setDoc(doc(player("gm1"), "parties/p1/events", "e-gm-1"), event("gm1", { type: "hp", id: "carol", by: -9 })),
+  );
+  await assertSucceeds(
+    setDoc(doc(player("gm1"), "parties/p1/events", "e-gm-2"), event("gm1", { type: "rest", long: false })),
+  );
+  await assertSucceeds(
+    setDoc(doc(player("gm1"), "parties/p1/events", "e-gm-3"), event("gm1", { type: "revive", id: "dan" })),
+  );
+});
+
+await check("an event cannot be signed by somebody else", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-forged"), event("carol", { type: "hp", id: "bob", by: -1 })),
+  );
+});
+
+await check("an event carries the server's time, not the client's", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-clock"), {
+      by: "bob", at: Timestamp.fromMillis(Date.now() - 3_600_000), action: { type: "hp", id: "bob", by: -1 },
+    }),
+  );
+});
+
+await check("an event cannot carry extra fields or an unknown action", async () => {
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-extra"),
+      event("bob", { type: "hp", id: "bob", by: -1, hp: 999 })),
+  );
+  await assertFails(
+    setDoc(doc(player("gm1"), "parties/p1/events", "e-reset"), event("gm1", { type: "reset" })),
+  );
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "e-huge"), event("bob", { type: "hp", id: "bob", by: -100000 })),
+  );
+});
+
+await check("the log is append only, even for the game master", async () => {
+  await assertFails(updateDoc(doc(player("bob"), "parties/p1/events", "e-bob-1"), { action: { type: "hp", id: "bob", by: 6 } }));
+  await assertFails(deleteDoc(doc(player("bob"), "parties/p1/events", "e-bob-1")));
+  await assertFails(deleteDoc(doc(player("gm1"), "parties/p1/events", "e-gm-1")));
+});
+
+await check("a player undoes their own event and not somebody else's", async () => {
+  await assertSucceeds(
+    setDoc(doc(player("bob"), "parties/p1/events", "u-bob-1"), event("bob", { type: "undo" }, { undoes: "e-bob-1" })),
+  );
+  await assertFails(
+    setDoc(doc(player("bob"), "parties/p1/events", "u-bob-2"), event("bob", { type: "undo" }, { undoes: "e-gm-1" })),
+  );
+});
+
+await check("the game master undoes anybody's, but nobody undoes an undo", async () => {
+  await assertSucceeds(
+    setDoc(doc(player("gm1"), "parties/p1/events", "u-gm-1"), event("gm1", { type: "undo" }, { undoes: "e-gm-2" })),
+  );
+  await assertFails(
+    setDoc(doc(player("gm1"), "parties/p1/events", "u-gm-2"), event("gm1", { type: "undo" }, { undoes: "u-bob-1" })),
+  );
+});
+
+await check("the table reads the log and nobody else does", async () => {
+  await assertSucceeds(getDoc(doc(player("carol"), "parties/p1/events", "e-gm-1")));
+  await assertFails(getDoc(doc(player("nobody"), "parties/p1/events", "e-gm-1")));
+  await assertFails(getDoc(doc(stranger(), "parties/p1/events", "e-gm-1")));
+  await assertFails(getDoc(doc(admin("root"), "parties/p1/events", "e-gm-1")));
+});
+
+await check("somebody not at the table cannot write to its log", async () => {
+  await assertFails(
+    setDoc(doc(player("nobody"), "parties/p1/events", "e-nobody"), event("nobody", { type: "hp", id: "nobody", by: -1 })),
+  );
+});
+
+const checkpoint = (by) => ({
+  party: { bob: { hp: 10, temp: 0, spent: {}, used: {}, conditions: [], exhaustion: 0 } },
+  upTo: Timestamp.fromMillis(Date.now() - 1000),
+  by,
+  at: serverTimestamp(),
+});
+
+await check("only the game master writes the checkpoint, and the table reads it", async () => {
+  await assertFails(setDoc(doc(player("bob"), "parties/p1/tracker", "checkpoint"), checkpoint("bob")));
+  await assertSucceeds(setDoc(doc(player("gm1"), "parties/p1/tracker", "checkpoint"), checkpoint("gm1")));
+  await assertSucceeds(getDoc(doc(player("bob"), "parties/p1/tracker", "checkpoint")));
+  await assertFails(getDoc(doc(player("nobody"), "parties/p1/tracker", "checkpoint")));
+  await assertFails(deleteDoc(doc(player("gm1"), "parties/p1/tracker", "checkpoint")));
+});
+
+await check("a checkpoint cannot claim the future", async () => {
+  await assertFails(
+    setDoc(doc(player("gm1"), "parties/p1/tracker", "checkpoint"), {
+      ...checkpoint("gm1"), upTo: Timestamp.fromMillis(Date.now() + 3_600_000),
+    }),
+  );
+});
+
+const initiative = () => ({
+  active: true,
+  round: 1,
+  turn: 0,
+  order: [
+    { key: "bob", name: "Bram", init: 17, kind: "pc", sheetId: "bob" },
+    { key: "g1", name: "Goblin 1", init: 12, kind: "foe" },
+  ],
+  updatedAt: Date.now(),
+});
+
+await check("the game master runs initiative and the whole table sees it", async () => {
+  await assertSucceeds(setDoc(doc(player("gm1"), "parties/p1/encounter", "current"), initiative()));
+  await assertSucceeds(getDoc(doc(player("carol"), "parties/p1/encounter", "current")));
+  await assertFails(getDoc(doc(player("nobody"), "parties/p1/encounter", "current")));
+});
+
+await check("a player cannot change the initiative order", async () => {
+  await assertFails(setDoc(doc(player("bob"), "parties/p1/encounter", "current"), initiative()));
+  await assertFails(updateDoc(doc(player("bob"), "parties/p1/encounter", "current"), { turn: 1 }));
+  await assertFails(deleteDoc(doc(player("bob"), "parties/p1/encounter", "current")));
+});
+
+await check("initiative keeps its shape", async () => {
+  await assertFails(
+    setDoc(doc(player("gm1"), "parties/p1/encounter", "current"), { ...initiative(), round: 0 }),
+  );
+  await assertFails(
+    setDoc(doc(player("gm1"), "parties/p1/encounter", "current"), { ...initiative(), secret: "ogre on 9" }),
+  );
+});
+
+await check("the foes' hit points are the game master's alone", async () => {
+  const foes = { foes: [{ key: "g1", name: "Goblin 1", hp: 7, hpMax: 10, ac: 15, conditions: [], note: "" }], updatedAt: Date.now() };
+  await assertSucceeds(setDoc(doc(player("gm1"), "parties/p1/gmTable", "foes"), foes));
+  await assertSucceeds(getDoc(doc(player("gm1"), "parties/p1/gmTable", "foes")));
+  await assertFails(getDoc(doc(player("bob"), "parties/p1/gmTable", "foes")));
+  await assertFails(setDoc(doc(player("bob"), "parties/p1/gmTable", "foes"), foes));
+});
+
+const nextNight = (over = {}) => ({
+  at: Date.now() + 7 * DAY, minutes: 210, where: "Orla's, the flat above the bakery", note: "", updatedAt: Date.now(), ...over,
+});
+
+await check("the game master sets the next night and only the table can read where", async () => {
+  await assertSucceeds(setDoc(doc(player("gm1"), "parties/p1/schedule", "next"), nextNight()));
+  await assertSucceeds(getDoc(doc(player("dan"), "parties/p1/schedule", "next")));
+  await assertFails(getDoc(doc(stranger(), "parties/p1/schedule", "next")));
+  await assertFails(getDoc(doc(player("nobody"), "parties/p1/schedule", "next")));
+  await assertFails(setDoc(doc(player("dan"), "parties/p1/schedule", "next"), nextNight()));
+});
+
+await check("the schedule keeps its shape", async () => {
+  await assertFails(setDoc(doc(player("gm1"), "parties/p1/schedule", "next"), nextNight({ minutes: 0 })));
+  await assertFails(setDoc(doc(player("gm1"), "parties/p1/schedule", "next"), nextNight({ where: "x".repeat(161) })));
+  await assertFails(setDoc(doc(player("gm1"), "parties/p1/schedule", "next"), nextNight({ phone: "+961" })));
+});
+
+await check("the game master writes a recap and players cannot", async () => {
+  await assertSucceeds(
+    updateDoc(doc(player("gm1"), "parties/p1/sessions", "s1"), { recap: "You met a smith. He was lying.", recapAt: Date.now() }),
+  );
+  await assertSucceeds(getDoc(doc(player("bob"), "parties/p1/sessions", "s1")));
+  await assertFails(updateDoc(doc(player("bob"), "parties/p1/sessions", "s1"), { recap: "We won." }));
+  await assertFails(
+    updateDoc(doc(player("gm1"), "parties/p1/sessions", "s1"), { recap: "x".repeat(6001) }),
+  );
+});
+
 /* ======================================================================== */
+
+/* ======================================================================== *
+   Who can list what, and founders answering their friends
+ * ======================================================================== */
+
+console.log("\nListing, and founders answering requests");
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const database = ctx.firestore();
+  await setDoc(doc(database, "parties", "p_priv"), {
+    name: "Just us", area: "achrafieh", status: "forming", open: false,
+    playerIds: ["fia", "gus", "ivy"], founderId: "fia", gmId: null, slot: null,
+  });
+  await setDoc(doc(database, "parties", "p_pool"), {
+    name: "Open to all", area: "achrafieh", status: "forming", open: true,
+    playerIds: ["jon"], gmId: null, slot: null,
+  });
+  const ask = (uid) => ({
+    playerId: uid, playerName: uid, partyId: "p_priv", note: "hello",
+    status: "waiting", createdAt: Date.now(), updatedAt: Date.now(),
+  });
+  await setDoc(doc(database, "seatRequests", "hal_p_priv"), ask("hal"));
+  await setDoc(doc(database, "seatRequests", "ivy_p_priv"), ask("ivy"));
+});
+
+await check("FIX: nobody lists every party, private ones included", async () => {
+  await assertFails(getDocs(collection(stranger(), "parties")));
+  await assertFails(getDocs(collection(player("bob"), "parties")));
+});
+
+await check("anybody lists the open tables", async () => {
+  await assertSucceeds(getDocs(query(collection(stranger(), "parties"), where("open", "==", true))));
+});
+
+await check("a private table still opens from its link", async () => {
+  await assertSucceeds(getDoc(doc(stranger(), "parties", "p_priv")));
+});
+
+await check("a player lists their own tables and nobody else's", async () => {
+  await assertSucceeds(getDocs(query(collection(player("bob"), "parties"),
+    where("playerIds", "array-contains", "bob"))));
+  await assertFails(getDocs(query(collection(player("bob"), "parties"),
+    where("playerIds", "array-contains", "carol"))));
+});
+
+await check("a game master lists the tables they run", async () => {
+  await assertSucceeds(getDocs(query(collection(player("gm1"), "parties"),
+    where("gmId", "==", "gm1"))));
+});
+
+await check("an admin lists every party", async () => {
+  await assertSucceeds(getDocs(collection(admin("root"), "parties")));
+});
+
+await check("FIX: one username can be checked, the list cannot be read", async () => {
+  await assertSucceeds(getDoc(doc(stranger(), "usernames", "alice")));
+  await assertFails(getDocs(collection(stranger(), "usernames")));
+  await assertFails(getDocs(collection(player("bob"), "usernames")));
+});
+
+await check("FIX: a founder reads the requests for their own table", async () => {
+  await assertSucceeds(getDocs(query(collection(player("fia"), "seatRequests"),
+    where("partyId", "==", "p_priv"), where("status", "==", "waiting"))));
+  await assertSucceeds(getDoc(doc(player("fia"), "seatRequests", "hal_p_priv")));
+});
+
+await check("only the founder, and only for their table", async () => {
+  await assertFails(getDocs(query(collection(player("gus"), "seatRequests"),
+    where("partyId", "==", "p_priv"))));
+  await assertFails(getDocs(query(collection(player("fia"), "seatRequests"),
+    where("partyId", "==", "p1"))));
+  await assertFails(getDocs(collection(player("fia"), "seatRequests")));
+});
+
+await check("a founder cannot say somebody joined who is not on the roster", async () => {
+  await assertFails(updateDoc(doc(player("fia"), "seatRequests", "hal_p_priv"),
+    { status: "joined", updatedAt: Date.now() }));
+});
+
+await check("FIX: a founder answers a friend", async () => {
+  await assertSucceeds(updateDoc(doc(player("fia"), "seatRequests", "hal_p_priv"),
+    { status: "declined", updatedAt: Date.now() }));
+  await assertSucceeds(updateDoc(doc(player("fia"), "seatRequests", "ivy_p_priv"),
+    { status: "joined", updatedAt: Date.now() }));
+});
+
+await check("an answer is given once, and changes nothing else", async () => {
+  await assertFails(updateDoc(doc(player("fia"), "seatRequests", "hal_p_priv"),
+    { status: "waiting", updatedAt: Date.now() }));
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), "seatRequests", "kim_p_priv"), {
+      playerId: "kim", playerName: "kim", partyId: "p_priv", note: "hi",
+      status: "waiting", createdAt: Date.now(), updatedAt: Date.now(),
+    });
+  });
+  await assertFails(updateDoc(doc(player("fia"), "seatRequests", "kim_p_priv"),
+    { status: "declined", note: "rewritten", updatedAt: Date.now() }));
+  await assertFails(updateDoc(doc(player("fia"), "seatRequests", "kim_p_priv"),
+    { status: "offered", updatedAt: Date.now() }));
+});
+
+await check("a member who is not the founder cannot answer", async () => {
+  await assertFails(updateDoc(doc(player("gus"), "seatRequests", "kim_p_priv"),
+    { status: "declined", updatedAt: Date.now() }));
+});
 
 await env.cleanup();
 

@@ -60,7 +60,9 @@ export type Party = {
    * and the only way in is a link from somebody already at it.
    *
    * Optional because parties written before this existed are all admin-made
-   * and all open; absent reads as open.
+   * and all open. Absent still means open, but the pool is now a query on
+   * `open == true`, which cannot see a missing field, so the admin console
+   * writes it onto any old party the first time it loads.
    */
   open?: boolean;
   /**

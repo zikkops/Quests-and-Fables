@@ -57,6 +57,9 @@ export type PlaySession = {
   title: string;
   playedOn: number;
   open: boolean;
+  /** The game master's account of the night, read by everybody. Not the record. */
+  recap?: string;
+  recapAt?: number;
 };
 
 export const NOTE_LIMIT = 2000;

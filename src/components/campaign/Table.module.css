@@ -1,0 +1,505 @@
+/* ---------------------------------------------------------------------------
+   The live table's panels: initiative, the other side, the bestiary, the next
+   session and the recaps. Same tokens as the rest of the campaign page.
+   --------------------------------------------------------------------------- */
+
+.panel {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--bg-2);
+}
+
+.panelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  color: var(--ink);
+}
+
+.subhead {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-2);
+}
+
+.quiet {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-3);
+  max-width: 70ch;
+}
+
+.quietInline {
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.plain {
+  font-size: 14.5px;
+  line-height: 1.62;
+  color: var(--ink-2);
+  max-width: 70ch;
+  white-space: pre-wrap;
+}
+
+.error {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--err);
+  border-left: 2px solid var(--err);
+  padding-left: 10px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+/* ---- Form bits ---------------------------------------------------------- */
+
+.label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.input,
+.select,
+.number,
+.textarea,
+.initInput,
+.foeName {
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  padding: 8px 10px;
+}
+
+.input {
+  min-width: 14rem;
+  flex: 1;
+}
+
+.number {
+  width: 5.5rem;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 10rem;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.input:focus-visible,
+.select:focus-visible,
+.number:focus-visible,
+.textarea:focus-visible,
+.initInput:focus-visible,
+.foeName:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.primary,
+.secondary {
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: var(--r);
+  padding: 9px 16px;
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background 160ms var(--ease-out),
+    border-color 160ms var(--ease-out);
+}
+
+.primary {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: 1px solid transparent;
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--accent-2);
+}
+
+.primary:disabled {
+  color: var(--ink-3);
+  background: var(--bg-3);
+  cursor: default;
+}
+
+.secondary {
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line-2);
+}
+
+.secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.secondary:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.plainButton {
+  font: inherit;
+  font-size: 13px;
+  color: var(--accent);
+  background: none;
+  border: none;
+  border-bottom: 1px solid rgba(201, 162, 39, 0.35);
+  padding: 0;
+  cursor: pointer;
+}
+
+.iconButton,
+.stepButton {
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.iconButton {
+  width: 28px;
+  height: 28px;
+}
+
+.stepButton {
+  width: 36px;
+  height: 36px;
+}
+
+.iconButton:hover,
+.stepButton:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.chip {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.details {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  color: var(--accent);
+}
+
+/* ---- Initiative --------------------------------------------------------- */
+
+.order {
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+}
+
+.combatant {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--bg);
+  transition: border-color 160ms var(--ease-out), background 160ms var(--ease-out);
+}
+
+.foe {
+  border-left-color: var(--ember);
+}
+
+.yours {
+  border-left-color: var(--ok);
+}
+
+.acting {
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+  background: var(--bg-3);
+}
+
+.init {
+  min-width: 2.2rem;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  color: var(--ink);
+  text-align: center;
+}
+
+.initInput {
+  width: 4.2rem;
+  padding: 5px 8px;
+  text-align: center;
+}
+
+.combatantName {
+  flex: 1;
+  font-size: 14.5px;
+  color: var(--ink);
+}
+
+.yourTurn {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+/* ---- The other side ----------------------------------------------------- */
+
+.foes {
+  display: grid;
+  gap: 10px;
+}
+
+.foeCard {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--bg);
+}
+
+.foeDown {
+  opacity: 0.55;
+}
+
+.foeHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.foeName {
+  flex: 1;
+  min-width: 10rem;
+  padding: 5px 8px;
+}
+
+.hp,
+.hpDown {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+}
+
+.hp {
+  color: var(--ink);
+}
+
+.hpDown {
+  color: var(--err);
+}
+
+/* ---- Bestiary ----------------------------------------------------------- */
+
+.book {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.bookList {
+  list-style: none;
+  display: grid;
+  gap: 2px;
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+
+.bookRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.bookRow:hover {
+  background: var(--bg-3);
+  color: var(--ink);
+}
+
+.bookRowOn {
+  background: var(--bg-3);
+  color: var(--ink);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.bookChosen {
+  display: grid;
+  gap: 12px;
+}
+
+/* ---- Stat block --------------------------------------------------------- */
+
+.statBlock {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  background: var(--bg-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.statName {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  color: var(--ink);
+}
+
+.statSub {
+  font-style: italic;
+  color: var(--ink-3);
+}
+
+.statLine strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.statAbilities {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin: 4px 0;
+  text-align: center;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+
+.statAbilities dt {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-2);
+}
+
+.statAbilities dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.statSection {
+  display: grid;
+  gap: 6px;
+}
+
+.statSectionTitle {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  color: var(--accent-2);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 3px;
+}
+
+.statEntry {
+  white-space: pre-wrap;
+}
+
+.statSource {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+@media (max-width: 560px) {
+  .statAbilities {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---- Next session and recaps -------------------------------------------- */
+
+.when {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--ink);
+}
+
+.recaps {
+  display: grid;
+  gap: 14px;
+}
+
+.recap {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.recapHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.recapTitle {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  color: var(--ink);
+}
+
+.count {
+  font-size: 12px;
+  color: var(--ink-3);
+}

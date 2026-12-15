@@ -760,3 +760,39 @@
     padding: 12px 16px;
   }
 }
+
+/* ---- attacks and class resources ----------------------------------------- */
+
+.attacks {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.attack {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.resourceLabel {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.counterValue {
+  min-width: 4.5ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}

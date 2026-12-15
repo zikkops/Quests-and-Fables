@@ -377,3 +377,21 @@ export async function markAttendance(
     attendance,
   });
 }
+
+/**
+ * The game master's recap of a night, on the session itself.
+ *
+ * Written by the game master and read by the whole table. That does not cut
+ * against rule 9, and the difference is worth stating: the party's record is
+ * the players' account of what happened and the game master can never touch
+ * it. A recap is the game master's own account, signed as theirs, sitting
+ * beside the record rather than inside it. Two voices, kept apart, which is
+ * the same bargain the two books make.
+ */
+export const RECAP_LIMIT = 6000;
+
+export const saveRecap = (partyId: string, sessionId: string, recap: string) =>
+  updateDoc(doc(database(), NOTEBOOK_PATHS.sessions(partyId), sessionId), {
+    recap: recap.trim().slice(0, RECAP_LIMIT),
+    recapAt: Date.now(),
+  });

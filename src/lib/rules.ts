@@ -1,4 +1,6 @@
 import SRD from "@/data/srd-5.2.1-content.json";
+import SPELL_DATA from "@/data/srd-5.2.1-spells.json";
+import EQUIPMENT from "@/data/srd-5.2.1-equipment.json";
 
 /**
  * The ruleset: what can be chosen, in what order, and what the numbers work out
@@ -9,8 +11,10 @@ import SRD from "@/data/srd-5.2.1-content.json";
  * class, a subclass or a whole other game system is a change here and nowhere
  * else. The moment a component branches on a class key, this design is gone.
  *
- * Deliberately out of scope for now (Mark, 2026-08-19): equipment, and choosing
- * individual spells. Spell *slots* are in, because the tracker needs them.
+ * Equipment and individual spells used to be out of scope (Mark, 2026-08-19).
+ * They are in now, as data like everything else: what a class may wear, wield
+ * and prepare is a field on its row, read from the SRD 5.2.1 class tables, and
+ * nothing below this file asks which class it is reading.
  */
 
 export type AbilityKey = "str" | "dex" | "con" | "int" | "wis" | "cha";
@@ -50,6 +54,90 @@ export const SKILLS = SRD.skills as { key: string; name: string; ability: Abilit
 export const META = SRD._meta;
 
 /* ==========================================================================
+   Spells and equipment
+
+   Separate files because they are big and only the builder needs them. Both
+   were read off the SRD 5.2.1 PDF; see each file's `_meta`.
+   ========================================================================== */
+
+export type SpellRow = {
+  key: string;
+  name: string;
+  /** 0 is a cantrip. */
+  level: number;
+  school: string;
+  /** Class keys whose spell list includes it. */
+  lists: string[];
+  time: string;
+  range: string;
+  components: string;
+  duration: string;
+  concentration: boolean;
+  ritual: boolean;
+  /** Our own one line, where there is one. Never the SRD's description. */
+  blurb?: string;
+  source: string;
+  license: string;
+};
+
+export const SPELLS = SPELL_DATA.spells as SpellRow[];
+
+export type WeaponRow = {
+  key: string;
+  name: string;
+  category: "simple" | "martial";
+  kind: "melee" | "ranged";
+  damage: string;
+  damageType: string;
+  /** As printed. */
+  properties: string;
+  /** The same list as keys: finesse, light, thrown, heavy, two-handed... */
+  tags: string[];
+  mastery: string;
+  weight: string;
+  cost: string;
+};
+
+export type ArmorRow = {
+  key: string;
+  name: string;
+  category: "light" | "medium" | "heavy";
+  base: number;
+  /** null: add all of Dex. 2: medium armour. 0: heavy, Dex adds nothing. */
+  dexCap: number | null;
+  strength: number | null;
+  stealthDisadvantage: boolean;
+  weight: string;
+  cost: string;
+};
+
+export const WEAPONS = EQUIPMENT.weapons as WeaponRow[];
+export const ARMOR = EQUIPMENT.armor as ArmorRow[];
+export const SHIELD = EQUIPMENT.shield as { key: string; name: string; bonus: number };
+
+/* Shapes of the fields the class rows carry. Read through these, not by key. */
+
+export type WeaponTraining = { simple: boolean; martial: "all" | "none" | string[] };
+
+export type UnarmoredDefense = {
+  abilities: AbilityKey[];
+  /** Whether it survives picking up a shield. The barbarian's does, the monk's does not. */
+  shield: boolean;
+  /** For a subclass feature, the level it arrives at. */
+  minLevel?: number;
+};
+
+export type ClassResource = {
+  key: string;
+  label: string;
+  /** Uses at each level, 1 to 20. Zero means not yet. */
+  byLevel: number[];
+  recovery: Recovery;
+  /** Uses a short rest gives back when the full refill waits for a long one. */
+  shortRestRegain?: number;
+};
+
+/* ==========================================================================
    Steps
    ========================================================================== */
 
@@ -58,7 +146,9 @@ export type StepType =
   | "multi-select"
   | "ability-bonus"
   | "ability-scores"
-  | "text-group";
+  | "text-group"
+  | "spell-select"
+  | "equipment";
 
 export type TextField = {
   key: string;
@@ -83,6 +173,8 @@ export type Step = {
   standardArray?: number[];
   pointBuy?: { budget: number; min: number; max: number; costs: Record<string, number> };
   fields?: TextField[];
+  /** For a spell-select step: cantrips, or spells of level 1 and up. */
+  spellRange?: "cantrips" | "leveled";
   /**
    * An optional pointer to somewhere else, rendered under the help text.
    * Generic on purpose: a step that needs to say "this is as far as the licence
@@ -236,6 +328,43 @@ export const STEPS: Step[] = [
     filter: { category: "epic-boon" },
     showWhen: "$level >= 19",
   },
+  /*
+    Spells. Not required: a table can start a night with a wizard who has not
+    picked yet, and a half-built sheet that refuses to be "ready" over it helps
+    nobody. The count is still shown, from the class table for this level.
+  */
+  {
+    id: "cantrips",
+    title: "Cantrips",
+    type: "spell-select",
+    spellRange: "cantrips",
+    required: false,
+    help: "Spells you can cast as often as you like. Your class and level decide how many you know.",
+    count: "$spellcasting.cantrips",
+    showWhen: "$spellcasting.cantrips > 0",
+  },
+  {
+    id: "spells",
+    title: "Prepared spells",
+    type: "spell-select",
+    spellRange: "leveled",
+    required: false,
+    help:
+      "The spells you have ready, of any level you have slots for. You can change "
+      + "them after a long rest, so this is today's list rather than a promise.",
+    count: "$spellcasting.prepared",
+    showWhen: "$spellcasting.prepared > 0",
+  },
+  {
+    id: "equipment",
+    title: "Equipment",
+    type: "equipment",
+    required: false,
+    help:
+      "What you wear and what you swing. Armour sets your Armor Class, weapons "
+      + "work out their own attack and damage. Anything else goes in the pack.",
+    showWhen: "$class.key",
+  },
   {
     id: "details",
     title: "Who are they?",
@@ -296,8 +425,13 @@ export const FULL_CASTER_SLOTS: number[][] = [
   [4, 3, 3, 3, 3, 2, 2, 1, 1],
 ];
 
+/**
+ * Paladins and rangers. SRD 5.2.1 gives them two level 1 slots at level 1; the
+ * 2014 table this replaced started them at level 2 with nothing, so a level 1
+ * paladin had no slots at all.
+ */
 export const HALF_CASTER_SLOTS: number[][] = [
-  [0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [2, 0, 0, 0, 0, 0, 0, 0, 0],
   [2, 0, 0, 0, 0, 0, 0, 0, 0],
   [3, 0, 0, 0, 0, 0, 0, 0, 0],
   [3, 0, 0, 0, 0, 0, 0, 0, 0],

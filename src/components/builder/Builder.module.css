@@ -476,3 +476,16 @@
     position: static;
   }
 }
+
+/* Spells and equipment: options grouped under a small heading per level or category. */
+.spellGroup {
+  margin-top: 1.25rem;
+}
+
+.spellGroupTitle {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}

@@ -75,6 +75,39 @@ export async function listProfiles(): Promise<Profile[]> {
   return snapshot.docs.map((entry) => entry.data() as Profile);
 }
 
+/**
+ * One party, by its id. Anybody may, signed in or not: the id is the link, and
+ * the link to a private table is its invitation.
+ */
+export async function getParty(partyId: string): Promise<Party | null> {
+  const snapshot = await withTimeout(getDoc(doc(database(), PARTY_PATH, partyId)));
+  return snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() }) as Party : null;
+}
+
+/** The pool: every open table. The only list a visitor without an account gets. */
+export async function listOpenParties(): Promise<Party[]> {
+  const snapshot = await withTimeout(getDocs(
+    query(collection(database(), PARTY_PATH), where("open", "==", true)),
+  ));
+  return snapshot.docs
+    .map((entry) => ({ id: entry.id, ...entry.data() }) as Party)
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** The tables one game master runs. */
+export async function partiesRunBy(gmId: string): Promise<Party[]> {
+  const snapshot = await withTimeout(getDocs(
+    query(collection(database(), PARTY_PATH), where("gmId", "==", gmId)),
+  ));
+  return snapshot.docs
+    .map((entry) => ({ id: entry.id, ...entry.data() }) as Party)
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/**
+ * Every party, private ones included. Admin only, and the rules agree: a list
+ * of every table and who sits at it is not something a browser gets otherwise.
+ */
 export async function listParties(): Promise<Party[]> {
   const snapshot = await withTimeout(getDocs(
     query(collection(database(), PARTY_PATH), orderBy("createdAt", "desc")),
@@ -104,6 +137,9 @@ export async function createParty(input: {
     area: input.area,
     playerIds: input.playerIds,
     gmId: null,
+    /* Written, not implied: the pool is a query on open == true, and a query
+       cannot find a field that is missing. */
+    open: true,
     status: "forming" satisfies PartyStatus,
     slot: null,
     profile: input.profile,
@@ -122,7 +158,7 @@ export async function createParty(input: {
 export async function updateParty(
   partyId: string,
   patch: Partial<
-    Pick<Party, "name" | "area" | "playerIds" | "gmId" | "status" | "slot" | "profile">
+    Pick<Party, "name" | "area" | "playerIds" | "gmId" | "status" | "slot" | "profile" | "open">
   >,
 ): Promise<void> {
   if (patch.playerIds && patch.playerIds.length > PARTY_MAX) {
@@ -406,8 +442,79 @@ export const bringSheet = (partyId: string, uid: string, character: unknown) =>
     updatedAt: Date.now(),
   });
 
-export const takeSheetBack = (partyId: string, uid: string) =>
-  deleteDoc(doc(database(), PARTY_PATH, partyId, "sheets", uid));
+export async function takeSheetBack(partyId: string, uid: string) {
+  /* The story first. A sheet gone with its private backstory left behind would
+     be the one half nobody can see any more still sitting in the database. */
+  await deleteDoc(storyDoc(partyId, uid)).catch(() => {});
+  await deleteDoc(doc(database(), PARTY_PATH, partyId, "sheets", uid));
+}
+
+/* ==========================================================================
+   The story behind a sheet, in three tiers
+
+   The sheet is readable by the whole table, and rules cannot hide one field of
+   a readable document. So each tier that is narrower than "everybody" is its
+   own document, and the rule on it is the whole of the privacy:
+
+     sheets/{uid}                  everybody at the table: the public backstory
+     sheets/{uid}/private/story    the player and the game master: the private
+                                   backstory and the player's two secrets
+     sheets/{uid}/gm/secret        the game master alone: the third secret,
+                                   which they write and the player never reads
+
+   The player cannot read `gm/secret` even though it is about their character,
+   and that is the point of it.
+   ========================================================================== */
+
+export type PrivateStory = {
+  ownerId: string;
+  private: string;
+  secrets: string[];
+  updatedAt: number;
+};
+
+export type GmSecret = {
+  text: string;
+  updatedAt: number;
+};
+
+const storyDoc = (partyId: string, uid: string) =>
+  doc(database(), PARTY_PATH, partyId, "sheets", uid, "private", "story");
+
+const gmSecretDoc = (partyId: string, uid: string) =>
+  doc(database(), PARTY_PATH, partyId, "sheets", uid, "gm", "secret");
+
+/**
+ * Hand the game master the private half. Written whenever the sheet is, so
+ * bringing a character again updates both, and an empty story still writes a
+ * document so an old private backstory never outlives the one that replaced it.
+ */
+export const bringStory = (
+  partyId: string,
+  uid: string,
+  story: { private: string; secrets: string[] },
+) =>
+  setDoc(storyDoc(partyId, uid), {
+    ownerId: uid,
+    private: story.private,
+    secrets: story.secrets.slice(0, 2),
+    updatedAt: Date.now(),
+  });
+
+/** The owner, or the game master. Anybody else is refused by the rules. */
+export async function readStory(partyId: string, uid: string): Promise<PrivateStory | null> {
+  const snapshot = await withTimeout(getDoc(storyDoc(partyId, uid)));
+  return snapshot.exists() ? (snapshot.data() as PrivateStory) : null;
+}
+
+/** The game master only. A player asking gets refused, not an empty answer. */
+export async function readGmSecret(partyId: string, uid: string): Promise<GmSecret | null> {
+  const snapshot = await withTimeout(getDoc(gmSecretDoc(partyId, uid)));
+  return snapshot.exists() ? (snapshot.data() as GmSecret) : null;
+}
+
+export const writeGmSecret = (partyId: string, uid: string, text: string) =>
+  setDoc(gmSecretDoc(partyId, uid), { text, updatedAt: Date.now() });
 
 /* ==========================================================================
    Removal
@@ -465,7 +572,11 @@ export async function removePlayer(input: {
   /* 1. Access, first and on its own. */
   await withTimeout(deleteDoc(doc(instance, PARTY_PATH, input.partyId, "members", input.uid)));
 
-  /* 2. Their character. Absent is fine: not everybody brings one. */
+  /* 2. Their character, and the story under it. Absent is fine: not everybody
+        brings one. Firestore does not delete a subcollection with its parent,
+        so the private backstory and the game master's secret go by name. */
+  await deleteDoc(storyDoc(input.partyId, input.uid)).catch(() => {});
+  await deleteDoc(gmSecretDoc(input.partyId, input.uid)).catch(() => {});
   await deleteDoc(doc(instance, PARTY_PATH, input.partyId, "sheets", input.uid)).catch(() => {});
 
   /* 3. The record. Written once and never editable, see firestore.rules. */

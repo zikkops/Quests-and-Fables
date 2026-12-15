@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   bringSheet,
-  listParties,
+  bringStory,
+  getParty,
   listSheets,
   markPlaying,
   takeSheetBack,
@@ -23,6 +24,7 @@ import {
 import { useSession } from "@/lib/firebase/session";
 import { useHydrated } from "@/lib/useHydrated";
 import {
+  blankStory,
   loadCharacter,
   loadCustom,
   sheetFromBuild,
@@ -32,7 +34,10 @@ import { toTableCharacter } from "@/lib/tableSheet";
 import type { Character } from "@/data/table";
 import type { Party } from "@/lib/party";
 import type { PlaySession, SessionNote } from "@/lib/notebook";
-import Tracker from "../Tracker";
+import LiveTracker from "./LiveTracker";
+import Fight from "./Fight";
+import NextSession from "./NextSession";
+import Recaps from "./Recaps";
 import Notebook, { type Draft } from "../notebook/Notebook";
 import ReportDialog from "./ReportDialog";
 import Attendance from "./Attendance";
@@ -41,6 +46,7 @@ import { byPlayed, type WithAttendance } from "@/lib/attendance";
 import RateGameMaster from "./RateGameMaster";
 import Roster from "./Roster";
 import SessionZeroCard from "./SessionZeroCard";
+import Stories from "./Stories";
 import styles from "./Campaign.module.css";
 
 /**
@@ -82,9 +88,9 @@ export default function Campaign({ partyId }: { partyId: string }) {
 
     let alive = true;
 
-    listParties()
-      .then((all) => {
-        if (alive) setParty(all.find((entry) => entry.id === partyId) ?? "missing");
+    getParty(partyId)
+      .then((found) => {
+        if (alive) setParty(found ?? "missing");
       })
       .catch((problem: Error) => {
         if (!alive) return;
@@ -227,6 +233,16 @@ export default function Campaign({ partyId }: { partyId: string }) {
     return null;
   }, [hydrated]);
 
+  /*
+    The private half of the same character, which never rides on `mine`: that
+    object is copied to a document the whole table reads. Only a custom sheet
+    has a story so far; a character from the SRD builder brings an empty one.
+  */
+  const myStory = useMemo(() => {
+    const custom = hydrated ? loadCustom() : null;
+    return custom?.name.trim() ? custom.story : blankStory();
+  }, [hydrated]);
+
   const table = useMemo(
     () => sheets.map((sheet) => sheet.character as Character).filter(Boolean),
     [sheets],
@@ -278,6 +294,12 @@ export default function Campaign({ partyId }: { partyId: string }) {
 
     try {
       await bringSheet(partyId, profile.uid, { ...mine, id: profile.uid });
+      /* Always written, even empty, so bringing a different character never
+         leaves the last one's private backstory in front of the game master. */
+      await bringStory(partyId, profile.uid, {
+        private: myStory.private,
+        secrets: myStory.secrets,
+      });
       reload();
     } catch (problem) {
       setError((problem as Error).message);
@@ -368,6 +390,8 @@ export default function Campaign({ partyId }: { partyId: string }) {
 
       {error ? <p className={styles.error}>{error}</p> : null}
 
+      <NextSession partyId={partyId} partyName={party.name} role={role} />
+
       {profile ? (
         <SessionZeroCard
           partyId={partyId}
@@ -413,7 +437,9 @@ export default function Campaign({ partyId }: { partyId: string }) {
             nothing to track.
           </p>
         ) : (
-          <Tracker party={table} />
+          profile ? (
+            <LiveTracker partyId={partyId} uid={profile.uid} role={role} sheets={table} />
+          ) : null
         )}
 
         {role === "player" ? (
@@ -457,6 +483,12 @@ export default function Campaign({ partyId }: { partyId: string }) {
         ) : null}
       </section>
 
+      {profile ? <Fight partyId={partyId} uid={profile.uid} role={role} sheets={table} /> : null}
+
+      {profile ? (
+        <Stories partyId={partyId} role={role} uid={profile.uid} sheets={sheets} />
+      ) : null}
+
       {role === "gm" ? (
         <section className={styles.block}>
           <div className={styles.blockHead}>
@@ -498,6 +530,8 @@ export default function Campaign({ partyId }: { partyId: string }) {
           )}
         </section>
       ) : null}
+
+      <Recaps partyId={partyId} role={role} sessions={sessions} onChanged={reload} />
 
       {sessions.length > 0 ? (
         <Attendance

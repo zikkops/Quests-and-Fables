@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useReducer, useState } from "react";
+import { makeReducer, startFrom, type Action, type State } from "@/lib/tracker";
 import {
   ABILITIES,
   CONDITIONS,
@@ -38,270 +39,36 @@ import styles from "./Tracker.module.css";
  * demo rolls something it is telling a lie about what the product is.
  */
 
-type Live = {
-  hp: number;
-  /** The buffer. Damage eats it first and healing never puts it back. */
-  temp: number;
-  /** Spent slots per level, so a pip can be given back by clicking it again. */
-  spent: Record<number, number>;
-  conditions: string[];
-  exhaustion: number;
+/**
+ * What a real table hands the tracker instead of letting it keep its own state.
+ *
+ * `state` is the fold of the table's event log, `act` appends to it, and
+ * `canAct` says whether this person may press a given button: a player works
+ * their own sheet, the game master works all of them. The rules say the same
+ * thing again, and they are the ones that count.
+ */
+export type LiveTable = {
+  state: State;
+  act: (action: Action) => void;
+  canAct: (action: Action) => boolean;
+  /** Take back the last thing this person did, if there is one. */
+  undo?: { label: string; run: () => void };
+  /** Shown in the bar instead of "A game master's view". */
+  label?: string;
 };
 
-type State = { party: Record<string, Live>; said: string };
-
-type Action =
-  | { type: "hp"; id: string; by: number }
-  | { type: "temp"; id: string; by: number }
-  | { type: "slot"; id: string; level: number; spend: boolean }
-  | { type: "condition"; id: string; condition: string }
-  | { type: "exhaustion"; id: string }
-  | { type: "revive"; id: string }
-  | { type: "rest"; long: boolean }
-  | { type: "reset" };
-
-/**
- * Where a table starts.
- *
- * Built from whatever characters it was handed rather than from a constant,
- * because this component now runs twice over: four made up adventurers on the
- * homepage, and a real party's nominated sheets on `/campaign/[id]`. Neither
- * copy knows which it is.
- */
-const startFrom = (party: Character[]): State => ({
-  party: Object.fromEntries(
-    party.map((character) => [
-      character.id,
-      {
-        hp: character.hp,
-        temp: 0,
-        spent: Object.fromEntries(character.slots.map((slot) => [slot.level, 0])),
-        conditions: [...character.conditions],
-        exhaustion: character.exhaustion,
-      },
-    ]),
-  ),
-  said:
-    party.length === 1
-      ? "One sheet, live. Everything here is yours to change."
-      : `${party.length} sheets, live. Everything here is yours to change.`,
-});
-
-const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value));
-
-/**
- * The reducer, closed over the characters it is reducing.
- *
- * A factory rather than a constant because the sheets are now an argument.
- * Everything inside is unchanged: the rules never depended on which four
- * people were at the table, which is why this refactor is a wrapper rather
- * than a rewrite.
- */
-function makeReducer(partySheets: Character[]) {
-  const find = (id: string) =>
-    partySheets.find((character) => character.id === id) as Character;
-  const START = startFrom(partySheets);
-
-  return function reducer(state: State, action: Action): State {
-  const edit = (id: string, change: (live: Live, sheet: Character) => Live, said: string): State => ({
-    party: { ...state.party, [id]: change(state.party[id], find(id)) },
-    said,
-  });
-
-  switch (action.type) {
-    case "hp": {
-      const sheet = find(action.id);
-      const live = state.party[action.id];
-
-      /* Dead is dead. A potion is not the answer and neither is a long rest. */
-      if (live.hp <= -sheet.hpMax) {
-        return { ...state, said: `${sheet.name} is dead. That needs more than a potion.` };
-      }
-
-      /*
-        Down to zero is unconscious, and the count keeps going into the negative
-        because the number that matters next is how far past zero the damage
-        went. At minus their own maximum they are gone, which is the massive
-        damage rule and the reason the floor is -hpMax rather than 0.
-
-        Healing starts again from zero, not from wherever the negative got to. A
-        cure wounds on somebody at -6 does not spend six of itself climbing back
-        to zero first.
-      */
-      /* Damage goes through the temporary hit points first and only what is
-         left over reaches the real ones. Healing never touches them. */
-      const soaked = action.by < 0 ? Math.min(live.temp, -action.by) : 0;
-      const temp = live.temp - soaked;
-      const through = action.by < 0 ? action.by + soaked : action.by;
-
-      const hp =
-        through < 0
-          ? Math.max(live.hp + through, -sheet.hpMax)
-          : Math.min(Math.max(live.hp, 0) + through, sheet.hpMax);
-
-      const said =
-        hp <= -sheet.hpMax
-          ? `${sheet.name} is dead. Damage past their own maximum.`
-          : hp <= 0 && live.hp > 0
-            ? `${sheet.name} drops. Unconscious at ${hp}.`
-            : hp > 0 && live.hp <= 0
-              ? `${sheet.name} is up again on ${hp}.`
-              : soaked > 0 && through === 0
-                ? `${sheet.name}'s temporary hit points take all ${soaked} of it.`
-                : soaked > 0
-                  ? `${soaked} off the temporary, ${-through} off ${sheet.name}.`
-                  : action.by < 0
-                    ? `${sheet.name} takes ${-action.by}.`
-                    : `${sheet.name} heals ${action.by}.`;
-
-      return edit(action.id, () => ({ ...live, hp, temp }), said);
-    }
-
-    case "temp": {
-      /*
-        Temporary hit points do not stack: you keep the better offer. Taking
-        eight when you are already sitting on ten does nothing at all, which
-        surprises tables often enough to be worth saying out loud.
-      */
-      const sheet = find(action.id);
-      const live = state.party[action.id];
-      const kept = Math.max(live.temp, action.by);
-
-      return edit(
-        action.id,
-        () => ({ ...live, temp: kept }),
-        kept === live.temp && action.by > 0
-          ? `${sheet.name} already has ${live.temp} temporary. They do not stack, so the ${action.by} is dropped.`
-          : `${sheet.name} takes ${action.by} temporary hit points.`,
-      );
-    }
-
-    case "revive": {
-      /* Straight back on one hit point, which is where every raise dead in the
-         book puts you. Not full, and not where they were. */
-      const sheet = find(action.id);
-      const live = state.party[action.id];
-      return edit(
-        action.id,
-        () => ({ ...live, hp: 1 }),
-        `${sheet.name} is back, on one hit point. Somebody owes a diamond.`,
-      );
-    }
-
-    case "slot": {
-      const sheet = find(action.id);
-      const slot = sheet.slots.find((candidate) => candidate.level === action.level);
-      if (!slot) return state;
-      const live = state.party[action.id];
-      const spent = clamp(live.spent[action.level] + (action.spend ? 1 : -1), slot.total);
-      return edit(
-        action.id,
-        () => ({ ...live, spent: { ...live.spent, [action.level]: spent } }),
-        action.spend
-          ? `${sheet.name} casts with a level ${action.level} slot.`
-          : `${sheet.name} takes a level ${action.level} slot back.`,
-      );
-    }
-
-    case "condition": {
-      const sheet = find(action.id);
-      const live = state.party[action.id];
-      const had = live.conditions.includes(action.condition);
-      return edit(
-        action.id,
-        () => ({
-          ...live,
-          conditions: had
-            ? live.conditions.filter((condition) => condition !== action.condition)
-            : [...live.conditions, action.condition],
-        }),
-        had
-          ? `${action.condition} lifted from ${sheet.name}.`
-          : `${sheet.name} is ${action.condition.toLowerCase()}.`,
-      );
-    }
-
-    case "exhaustion": {
-      const sheet = find(action.id);
-      const live = state.party[action.id];
-      const exhaustion = clamp(live.exhaustion + 1, 6);
-      return edit(
-        action.id,
-        () => ({ ...live, exhaustion }),
-        `${sheet.name} is at exhaustion ${exhaustion}.`,
-      );
-    }
-
-    case "rest": {
-      /*
-        The whole party at once, and the only thing that decides what comes back
-        is the recovery on each slot. A short rest returns the short ones and
-        takes nothing else off; a long rest returns everything, fills the hit
-        points and lifts one level of exhaustion.
-      */
-      let anyDead = false;
-
-      const party = Object.fromEntries(
-        partySheets.map((sheet) => {
-          const live = state.party[sheet.id];
-          const dead = live.hp <= -sheet.hpMax;
-          if (dead) anyDead = true;
-
-          const spent = { ...live.spent };
-          for (const slot of sheet.slots) {
-            if (action.long || slot.recovery === "short") spent[slot.level] = 0;
-          }
-
-          /* A long rest fills everyone who is still alive. It does not raise the
-             dead, and pretending otherwise would be the tracker telling a lie
-             about the game it is tracking. */
-          return [
-            sheet.id,
-            action.long && !dead
-              ? {
-                  hp: sheet.hpMax,
-                  /* Temporary hit points last until they are used or you finish
-                     a long rest, so this is where they go. */
-                  temp: 0,
-                  spent,
-                  conditions: live.conditions,
-                  exhaustion: clamp(live.exhaustion - 1, 6),
-                }
-              : { ...live, spent },
-          ];
-        }),
-      );
-
-      return {
-        party,
-        said: action.long
-          ? `Long rest. Hit points full, every slot back, one level of exhaustion gone.${
-              anyDead ? " The dead stay dead." : ""
-            }`
-          : "Short rest. Only the slots that come back on a short rest did.",
-      };
-    }
-
-    case "reset":
-      return START;
-
-    default:
-      return state;
-  }
-  };
-}
-
-/**
- * The tracker itself: four sheets, every control on them live.
- *
- * Lifted out of the homepage section it was written in, because it earns its
- * place twice. On the homepage it is the argument, wrapped in a heading that
- * says what it is. On `/campaign` it is the page. Neither copy of it knows
- * where it is being rendered, which is the point of the split.
- */
-export default function Tracker({ party = PARTY }: { party?: Character[] }) {
+export default function Tracker({
+  party = PARTY,
+  live,
+}: {
+  party?: Character[];
+  live?: LiveTable;
+}) {
   const reducer = useMemo(() => makeReducer(party), [party]);
-  const [state, dispatch] = useReducer(reducer, party, startFrom);
+  const [local, localDispatch] = useReducer(reducer, party, (sheets) => startFrom(sheets));
+  const state = live ? live.state : local;
+  const dispatch = (action: Action) => (live ? live.act(action) : localDispatch(action));
+  const may = (action: Action) => (live ? live.canAct(action) : true);
   const [picking, setPicking] = useState<string | null>(null);
   /* How much the next press is worth, per character. Input, not sheet state,
      so it never belongs in the reducer. */
@@ -310,30 +77,42 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
   return (
         <div className={styles.demo}>
           <div className={styles.bar}>
-            <p className={styles.demoLabel}>A game master&rsquo;s view</p>
+            <p className={styles.demoLabel}>{live?.label ?? <>A game master&rsquo;s view</>}</p>
 
             <div className={styles.controls}>
-              <button
-                type="button"
-                className={styles.rest}
-                onClick={() => dispatch({ type: "rest", long: false })}
-              >
-                Short rest
-              </button>
-              <button
-                type="button"
-                className={styles.restLong}
-                onClick={() => dispatch({ type: "rest", long: true })}
-              >
-                Long rest
-              </button>
-              <button
-                type="button"
-                className={styles.reset}
-                onClick={() => dispatch({ type: "reset" })}
-              >
-                Reset
-              </button>
+              {may({ type: "rest", long: false }) ? (
+                <>
+                  <button
+                    type="button"
+                    className={styles.rest}
+                    onClick={() => dispatch({ type: "rest", long: false })}
+                  >
+                    Short rest
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.restLong}
+                    onClick={() => dispatch({ type: "rest", long: true })}
+                  >
+                    Long rest
+                  </button>
+                </>
+              ) : null}
+              {live ? (
+                live.undo ? (
+                  <button type="button" className={styles.reset} onClick={live.undo.run}>
+                    {live.undo.label}
+                  </button>
+                ) : null
+              ) : (
+                <button
+                  type="button"
+                  className={styles.reset}
+                  onClick={() => dispatch({ type: "reset" })}
+                >
+                  Reset
+                </button>
+              )}
             </div>
           </div>
 
@@ -344,6 +123,9 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
           <div className={styles.cards}>
             {party.map((sheet) => {
               const live = state.party[sheet.id];
+              if (!live) return null;
+              /* Whether this person may touch this sheet at all. */
+              const mine = may({ type: "hp", id: sheet.id, by: 0 });
               const pct = Math.max(0, Math.round((live.hp / sheet.hpMax) * 100));
               const low = pct <= 25;
 
@@ -376,14 +158,16 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
                       <p className={styles.deadWord} aria-hidden="true">
                         Dead
                       </p>
-                      <button
-                        type="button"
-                        className={styles.revive}
-                        onClick={() => dispatch({ type: "revive", id: sheet.id })}
-                        aria-label={`Revive ${sheet.name}`}
-                      >
-                        Revive
-                      </button>
+                      {may({ type: "revive", id: sheet.id }) ? (
+                        <button
+                          type="button"
+                          className={styles.revive}
+                          onClick={() => dispatch({ type: "revive", id: sheet.id })}
+                          aria-label={`Revive ${sheet.name}`}
+                        >
+                          Revive
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                   {/*
@@ -394,7 +178,7 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
                     pointer would have reached them the moment the banner did not
                     cover them exactly.
                   */}
-                  <fieldset className={styles.body} disabled={dead}>
+                  <fieldset className={styles.body} disabled={dead || !mine}>
                   <header className={styles.cardHead}>
                     <p className={styles.name}>{sheet.name}</p>
                     <p className={styles.build}>{sheet.build}</p>
@@ -438,7 +222,7 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
                         onChange={(event) =>
                           setAmounts({
                             ...amounts,
-                            [sheet.id]: clamp(Number(event.target.value) || 0, 999),
+                            [sheet.id]: Math.max(0, Math.min(999, Number(event.target.value) || 0)),
                           })
                         }
                       />
@@ -551,6 +335,86 @@ export default function Tracker({ party = PARTY }: { party?: Character[] }) {
                       </ul>
                     </div>
                   </details>
+
+                  {sheet.attacks && sheet.attacks.length > 0 ? (
+                    <ul className={styles.attacks}>
+                      {sheet.attacks.map((attack) => (
+                        <li key={attack.key} className={styles.attack}>
+                          <span>{attack.name}</span>
+                          <span className={styles.mod}>
+                            {signed(attack.toHit)}, {attack.damage}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+
+                  {sheet.resources && sheet.resources.length > 0 ? (
+                    <div className={styles.slots}>
+                      {sheet.resources.map((row) => {
+                        const used = live.used?.[row.key] ?? 0;
+                        return (
+                          <div key={row.key} className={styles.slotRow}>
+                            <span className={styles.resourceLabel}>
+                              {row.label}
+                              {row.recovery === "short" ? (
+                                <span className={styles.short} title="Comes back on a short rest">
+                                  ↻
+                                </span>
+                              ) : null}
+                            </span>
+                            {row.total <= 12 ? (
+                              <span className={styles.pips}>
+                                {Array.from({ length: row.total }, (_, i) => {
+                                  const open = i < row.total - used;
+                                  return (
+                                    <button
+                                      key={i}
+                                      type="button"
+                                      className={open ? styles.pip : styles.pipSpent}
+                                      aria-label={
+                                        open
+                                          ? `Use ${row.label} for ${sheet.name}`
+                                          : `Give ${sheet.name} back a use of ${row.label}`
+                                      }
+                                      onClick={() =>
+                                        dispatch({ type: "resource", id: sheet.id, key: row.key, spend: open })
+                                      }
+                                    />
+                                  );
+                                })}
+                              </span>
+                            ) : (
+                              /* A pool of twenty focus points is a counter, not twenty buttons. */
+                              <span className={styles.counter}>
+                                <button
+                                  type="button"
+                                  className={styles.step}
+                                  disabled={used >= row.total}
+                                  onClick={() => dispatch({ type: "resource", id: sheet.id, key: row.key, spend: true })}
+                                  aria-label={`Spend one ${row.label} for ${sheet.name}`}
+                                >
+                                  −
+                                </button>
+                                <span className={styles.counterValue}>
+                                  {row.total - used} / {row.total}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={styles.step}
+                                  disabled={used <= 0}
+                                  onClick={() => dispatch({ type: "resource", id: sheet.id, key: row.key, spend: false })}
+                                  aria-label={`Give ${sheet.name} back one ${row.label}`}
+                                >
+                                  +
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
 
                   {sheet.slots.length > 0 ? (
                     <div className={styles.slots}>

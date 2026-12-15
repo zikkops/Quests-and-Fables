@@ -38,7 +38,7 @@ export function toTableCharacter(id: string, sheet: ResolvedSheet): Character {
          and the tracker has two. That is not a lossy mapping in practice: only
          spell slots reach here, and a spell slot in this ruleset comes back on
          a short rest or a long one. Dawn and never belong to class resources,
-         which players add by hand and which never travel through this function.
+         which are mapped separately below.
       */
       recovery: slot.recovery === "short-rest" ? "short" : "long",
     })),
@@ -46,5 +46,25 @@ export function toTableCharacter(id: string, sheet: ResolvedSheet): Character {
        last session belongs to the session log, not to the character. */
     conditions: [],
     exhaustion: 0,
+    spells: sheet.spells,
+    traits: sheet.traits,
+    backstory: sheet.backstory,
+    resources: sheet.resources
+      .filter((row) => row.max > 0)
+      .map((row) => ({
+        key: row.key,
+        label: row.label,
+        total: row.max,
+        /* Dawn is a long rest in practice at a table that does not track the
+           sun; never is never. */
+        recovery: row.recovery === "short-rest" ? "short" : row.recovery === "never" ? "never" : "long",
+        ...(row.shortRestRegain ? { shortRegain: row.shortRestRegain } : {}),
+      })),
+    attacks: sheet.attacks.map((attack) => ({
+      key: attack.key,
+      name: attack.name,
+      toHit: attack.toHit,
+      damage: attack.damage,
+    })),
   };
 }

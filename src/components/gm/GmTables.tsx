@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { listParties } from "@/lib/firebase/party";
+import { partiesRunBy } from "@/lib/firebase/party";
 import { useSession } from "@/lib/firebase/session";
 import { findArea } from "@/data/lebanon";
 import { describeSlot, PARTY_MAX, type Party } from "@/lib/party";
@@ -31,7 +31,7 @@ export default function GmTables() {
 
     let alive = true;
 
-    listParties()
+    partiesRunBy(profile.uid)
       .then((all) => {
         if (alive) setParties(all);
       })

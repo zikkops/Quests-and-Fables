@@ -53,7 +53,7 @@ there is a Firebase project to point at. See [Accounts](#accounts).
 
 ```bash
 npm run dev:emulator   # the site, on local auth + Firestore emulators
-npm run test:rules     # 46 cases against firestore.rules
+npm run test:rules     # 166 cases against firestore.rules
 ```
 
 `npm run dev` talks to the **real** project. `dev:emulator` talks to local
@@ -526,6 +526,20 @@ and the founder had to guess which friend was which. The username is the one
 public field a player has, and `get(/usernames/$(name)).data.uid` proves it is
 theirs, so a client cannot put a friend's name on a stranger's request.
 
+**The founder reads and answers the requests for their own table.** This was
+missing: the rules only let an admin or the asker read a request, so a founder's
+list was always refused and founded tables could not grow. A founder may now
+read requests whose party they founded, and answer one once, with "declined" or
+with "joined", and "joined" only when the asker is already on the roster.
+
+**Private tables are not listable.** Every page used to list every party and
+filter in the browser, and with usernames listable too, anybody could work out
+who sat at every private table. Now one party is fetched by its id (the link),
+the pool is a query on `open == true`, a game master queries the tables they
+run, and only an admin lists everything. Usernames can be checked one at a time
+and never listed. Admin-made parties written before `open` existed get the field
+written onto them the first time an admin opens the console.
+
 ## The notebook
 
 Two books under one session, and the difference between them is the feature:
@@ -918,6 +932,55 @@ A CSS pulse is seamless, weighs 39KB instead of megabytes, and switches off unde
 is tuned to this particular render; replace the image and the percentages in
 `LebanonMap.module.css` move with it.
 
+## The live table
+
+`/campaign/[id]` is no longer a tracker that forgets on refresh. Everything
+below is enforced in `firestore.rules` and covered in `test/rules.mjs`.
+
+- **Tracker (rule 11, for real).** Every hit point, slot, class resource,
+  condition and rest is an event in `parties/{id}/events`, written once and
+  never edited. The screen is a fold over the log (`src/lib/tracker.ts`,
+  `src/lib/firebase/events.ts`). Players may only write events about their
+  own sheet, and only hp, temp, slot, resource, condition and exhaustion. The
+  game master may write anything, including rests and revives. Undo is a new
+  event pointing at an old one. Every 120 standing events the game master's
+  screen writes a checkpoint to `tracker/checkpoint` so the log a new reader
+  folds stays short.
+- **Initiative** lives in `encounter/current`. Every member reads it; only the
+  game master writes it. Players roll real dice and say the number; the game
+  master types it in, steps the turns and the rounds, and a player's row
+  lights up on their turn.
+- **The other side** (`gmTable/foes`) is the game master's alone: hit
+  points, armour, conditions and the stat block of each monster.
+- **Bestiary.** `src/data/srd-5.2.1-monsters.json`, 330 stat blocks parsed
+  from the official SRD 5.2.1 PDF and loaded only when a game master opens it.
+- **Next session** (`schedule/next`): set by the game master, seen by
+  everybody, with an .ics download and a Google Calendar link built in the
+  browser (`src/lib/calendar.ts`). The "where" field asks for a town or
+  "online", never an address (rule 8).
+- **Recaps** are the game master's account of a night, stored on the session
+  as `recap` (6000 characters), read by everybody. They sit beside the
+  party's record, never inside it (rule 9).
+
+**Rules deploy separately from the site.** None of this works on the live site
+until `npx firebase-tools deploy --only firestore:rules` has run.
+
+### Builder additions
+
+- **Cantrips and prepared spells** are chosen from
+  `src/data/srd-5.2.1-spells.json` (339 spells, regenerated from the PDF).
+  The old list carried Witch Bolt, which is not in the SRD, and twelve wrong
+  class lists; both are gone.
+- **Equipment**: armour, shield and weapons from
+  `src/data/srd-5.2.1-equipment.json`, limited by the class's training.
+  Armour class and attack lines are worked out from them, including unarmoured
+  defence (barbarian, monk, draconic sorcerer).
+- **Class resources** (Rage, Focus Points, Channel Divinity, Wild Shape,
+  Second Wind, Action Surge, Sorcery Points) are class data with their own
+  recovery rule (rule 12), and are spent from the tracker.
+- **Half casters** now use the 2024 slot table: a level 1 paladin or ranger has
+  two first-level slots. The old 2014 table gave them none.
+
 ## Rules that are not preferences
 
 1. **The SRD attribution is a licence obligation.** CC-BY-4.0 is the only reason
@@ -1195,7 +1258,7 @@ party either of you is already at, and the copy says so instead of letting
 somebody believe they have dealt with this evening. This evening is a report,
 or a word with the game master, who can remove somebody outright.
 
-`test/rules.mjs` covers it at 98 assertions, and the one worth keeping green
+`test/rules.mjs` covers it (166 assertions across the whole file at last count), and the one worth keeping green
 above the others is *the person blocked can never find out*.
 
 Blocked on Mark: **deploy the rules** (`firebase login` then `firebase deploy

@@ -1,3 +1,5 @@
+import type { SpellLine, TraitLine } from "@/lib/character";
+
 /**
  * The party in the homepage tracker.
  *
@@ -59,6 +61,28 @@ export type Slot = {
   recovery: "short" | "long";
 };
 
+/**
+ * A class resource at the table: rage, focus points, channel divinity. Like a
+ * slot, it says how it comes back, and the tracker obeys without asking whose
+ * it is. `shortRegain` is the "one use back on a short rest, all on a long
+ * one" pattern that rage and channel divinity share.
+ */
+export type Resource = {
+  key: string;
+  label: string;
+  total: number;
+  recovery: "short" | "long" | "never";
+  shortRegain?: number;
+};
+
+/** A weapon as the table needs it: what to add to the d20, and what to roll for damage. */
+export type Attack = {
+  key: string;
+  name: string;
+  toHit: number;
+  damage: string;
+};
+
 export type Character = {
   id: string;
   name: string;
@@ -76,6 +100,18 @@ export type Character = {
   slots: Slot[];
   conditions: string[];
   exhaustion: number;
+  /*
+    The words, for a real table's sheet. Optional because the homepage's four
+    made-up characters have none, and a sheet brought before these existed has
+    none either. Public parts only: the private backstory and the secrets never
+    ride on this type, see `src/lib/firebase/party.ts`.
+  */
+  spells?: SpellLine[];
+  traits?: TraitLine[];
+  backstory?: string;
+  /* Optional for the same reason: older sheets, and the homepage's four. */
+  resources?: Resource[];
+  attacks?: Attack[];
 };
 
 export const abilityMod = (score: number) => Math.floor((score - 10) / 2);

@@ -2,6 +2,7 @@
 
 import { fmt } from "@/lib/engine";
 import type { ResolvedSheet } from "@/lib/character";
+import Lore from "./Lore";
 import styles from "./Sheet.module.css";
 
 /**
@@ -78,6 +79,26 @@ export default function Sheet({ sheet }: { sheet: ResolvedSheet }) {
         </ul>
       </section>
 
+      {sheet.attacks.length > 0 ? (
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>Attacks</h3>
+          <ul className={styles.rows}>
+            {sheet.attacks.map((attack) => (
+              <li key={attack.key} className={styles.row} title={[attack.properties, `Mastery: ${attack.mastery}`].filter(Boolean).join(". ")}>
+                <span className={styles.rowName}>{attack.name}</span>
+                <span className={styles.rowAbility}>{attack.damage}</span>
+                <span className={styles.rowValue}>{fmt(attack.toHit)}</span>
+              </li>
+            ))}
+          </ul>
+          {sheet.attacks.some((attack) => !attack.proficient) ? (
+            <p className={styles.note}>
+              No proficiency bonus on the ones your class is not trained with.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
       {sheet.slots.length > 0 ? (
         <section className={styles.block}>
           <h3 className={styles.blockTitle}>Spell slots</h3>
@@ -108,13 +129,25 @@ export default function Sheet({ sheet }: { sheet: ResolvedSheet }) {
             {sheet.resources.map((r) => (
               <li key={r.key} className={styles.row}>
                 <span className={styles.rowName}>{r.label}</span>
-                <span className={styles.rowAbility}>{RECOVERY_LABEL[r.recovery]}</span>
+                <span className={styles.rowAbility}>
+                  {RECOVERY_LABEL[r.recovery]}
+                  {r.shortRestRegain ? `, ${r.shortRestRegain} on a short` : ""}
+                </span>
                 <span className={styles.rowValue}>{r.max}</span>
               </li>
             ))}
           </ul>
         </section>
       ) : null}
+
+      {sheet.pack ? (
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>In the pack</h3>
+          <p className={styles.prose}>{sheet.pack}</p>
+        </section>
+      ) : null}
+
+      <Lore spells={sheet.spells} traits={sheet.traits} backstory={sheet.backstory} />
     </div>
   );
 }
